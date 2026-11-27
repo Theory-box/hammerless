@@ -141,7 +141,28 @@ def finish():
 
 steps += [lambda: ev("MOUSEMOVE", "NOTHING", 0.1, 0.9), lambda: ev("ESC", "PRESS", 0.1, 0.9),
           lambda: ev("ESC", "RELEASE", 0.1, 0.9), setup]      # (the splash screen goes first)
-steps += drag(0.45, 0.50, 0.58, 0.40, 0.58, 0.60) + [after_block]
+
+
+def spot(x, y, z=0.0):
+    """Where a point (game units) is in the 3D view, as fractions of it."""
+    from bpy_extras import view3d_utils
+    from mathutils import Vector
+    _win, area, region = view()
+    upm = bpy.context.scene.hammerless.units_per_meter
+    xy = view3d_utils.location_3d_to_region_2d(region, area.spaces.active.region_3d, Vector((x, y, z)) / upm)
+    return xy.x / region.width, xy.y / region.height
+
+
+def first_block():
+    """A 128 x 128 x 96 block in the middle of the ground (the same size whatever the window's)."""
+    g = lambda kind, value, *p: (lambda: ev(kind, value, *spot(*p)))
+    return [g("MOUSEMOVE", "NOTHING", -64, -64), g("LEFTMOUSE", "PRESS", -64, -64),
+            g("MOUSEMOVE", "NOTHING", 0, 0), g("MOUSEMOVE", "NOTHING", 64, 64), g("LEFTMOUSE", "RELEASE", 64, 64),
+            g("MOUSEMOVE", "NOTHING", 0, 0, 96), g("LEFTMOUSE", "PRESS", 0, 0, 96),
+            g("LEFTMOUSE", "RELEASE", 0, 0, 96)]
+
+
+steps += first_block() + [after_block]
 
 
 def sidebar_spot():

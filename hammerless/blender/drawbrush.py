@@ -427,7 +427,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
                 "BLOCK", "CYLINDER", "FLOOR") else "") + ": click to place"
         context.area.header_text_set(
             f"{text}   |   grid {self.grid} [ ]   1-0 / Tab: shape   C: add / carve   F: flip   R: turn   "
-            "Ctrl: no snap   right mouse: drop   Esc: done")
+            "Ctrl: no snap   Ctrl+Z: undo   right mouse: drop   Esc: done")
         context.area.tag_redraw()
 
     def _end(self, context):
@@ -458,7 +458,11 @@ class HL_OT_draw_brush(bpy.types.Operator):
             return {"CANCELLED"}
         if event.type == "ESC" and event.value == "PRESS":
             self._end(context)
-            return {"FINISHED"} if self.made else {"CANCELLED"}
+            return {"CANCELLED"}                       # (each shape has its undo step already: none added here)
+        if event.type == "Z" and (event.ctrl or event.oskey) and not event.alt:
+            if event.value == "PRESS":
+                return self._undo(context, redo=event.shift)
+            return {"RUNNING_MODAL"}
         if event.type in NAVIGATION or (event.type == "LEFTMOUSE" and event.alt and self.stage == "HOVER"):
             return {"PASS_THROUGH"}                    # (the view: orbit, pan, zoom, numpad views)
         if self.settings is not None and self.settings.grid != self.grid:
@@ -472,7 +476,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
             if event.type in ("RIGHTMOUSE", "BACK_SPACE"):
                 if self.stage == "HOVER" and event.type == "RIGHTMOUSE":
                     self._end(context)
-                    return {"FINISHED"} if self.made else {"CANCELLED"}
+                    return {"CANCELLED"}
                 self._start_over()
             elif event.type in ("RIGHT_BRACKET", "LEFT_BRACKET"):
                 up = event.type == "RIGHT_BRACKET"
@@ -535,6 +539,26 @@ class HL_OT_draw_brush(bpy.types.Operator):
                 self.h = max(-MAX_HEIGHT, min(MAX_HEIGHT, _snap(t * self.upm, self.grid, snap)))
             if click and self.h != 0.0:
                 return self._place(context)
+        self._status(context)
+        return {"RUNNING_MODAL"}
+
+    def _undo(self, context, redo: bool):
+        """Ctrl+Z / Ctrl+Shift+Z while the tool is on. A shape being drawn is dropped; otherwise Blender's own
+        undo or redo runs (each placed shape is a step) and the tool stays on."""
+        if self.stage != "HOVER":
+            self._start_over()
+            self._status(context)
+            return {"RUNNING_MODAL"}
+        try:
+            (bpy.ops.ed.redo if redo else bpy.ops.ed.undo)()
+        except RuntimeError:                           # (nothing to undo or redo)
+            pass
+        # (undo loads the scene again: nothing held from before it is used)
+        self._start_over()
+        self.settings = getattr(context.scene, "hl_blockout", None)
+        if context.mode != "OBJECT":                   # (undone back into another mode: the tool is for this one)
+            self._end(context)
+            return {"CANCELLED"}
         self._status(context)
         return {"RUNNING_MODAL"}
 
