@@ -1066,47 +1066,119 @@ def test_draw_brush_maths_and_hollow():
 
 
 def test_draw_brush_results():
-    # what Draw Brush makes once a box is drawn (the mouse part needs a person): Add -> a closed brush on the
-    # surface with the surface's material; Carve -> the box cut out of the brushes it touches, their own material
-    import types
+    # what the draw tool makes once a shape is drawn (the mouse part needs a person): Add -> a closed brush on the
+    # surface with the surface's material; Carve -> the shape cut out of the brushes it touches, their own material
     import bmesh
     from mathutils import Vector
-    from hammerless.blender.drawbrush import HL_OT_draw_brush, box_corners, box_sides, frame_for
+    from hammerless.blender.drawbrush import Drawn, add_shape, carve_shape, frame_for
     from hammerless.blender.extract import _loose_parts
     reset_scene()
     wall = add_box("Wall", (6, 0.3, 3), (0, 6, 1.5))
     wall.data.materials.append(bpy.data.materials.new("plaster"))
     upm = bpy.context.scene.hammerless.units_per_meter
-    reports = []
 
-    def fake(mode, n_world, d0, a0, a1, b0, b1, h):
+    def drawn(shape, n_world, d0, a0, a1, b0, b1, h, **kw):
         n, u, v = frame_for(Vector(n_world))
-        f = types.SimpleNamespace(mode=mode, upm=upm, n=n, u=u, v=v, d0=d0, a0=a0, a1=a1, b0=b0, b1=b1, h=h,
-                                  hit_obj=wall, hit_index=0, report=lambda kind, msg: reports.append(msg))
-        f._box = lambda: box_corners(n, u, v, d0, a0, a1, b0, b1, h, upm)
-        f._sides = lambda tag: box_sides(n, u, v, d0, a0, a1, b0, b1, h, tag)
-        f._carve = lambda context, mat: HL_OT_draw_brush._carve(f, context, mat)
-        return f
+        return Drawn(shape, n, u, v, d0, a0, b0, a1, b1, h, upm, **kw)
     # Add: on the floor (z = 0), 64 x 32, 48 high
-    f = fake("ADD", (0, 0, 1), 0.0, 0, 64, 0, 32, 48)
-    assert HL_OT_draw_brush._finish(f, bpy.context) == {"FINISHED"}
-    b = bpy.context.object
+    b = add_shape(bpy.context, drawn("BLOCK", (0, 0, 1), 0.0, 0, 64, 0, 32, 48), wall.data.materials[0])
+    assert b is bpy.context.object and b.name.startswith("Brush")
     bm = bmesh.new()
     bm.from_mesh(b.data)
     vol = bm.calc_volume(signed=True) * upm ** 3
     assert len(bm.faces) == 6 and bm.is_valid and abs(vol - 64 * 32 * 48) < 1.0, (len(bm.faces), vol)
     bm.free()
+    assert [m.name for m in b.data.materials] == ["plaster"]
     # Carve: a doorway through the wall (its near face is y = 5.85 m, facing -y), 2 m wide, 2 m tall, deep enough
     d0 = -5.85 * upm                                            # (the face plane: -y . p = d0)
-    door = fake("CARVE", (0, -1, 0), d0, -1.0 * upm, 1.0 * upm, 0.0, 2.0 * upm, -0.5 * upm)
-    assert HL_OT_draw_brush._carve(door, bpy.context, wall.data.materials[0]) == {"FINISHED"}
+    door = drawn("BLOCK", (0, -1, 0), d0, -1.0 * upm, 1.0 * upm, 0.0, 2.0 * upm, -0.5 * upm)
+    assert carve_shape(bpy.context, door, wall.data.materials[0]) == 1
     bm = bmesh.new()
     bm.from_mesh(wall.data)
     parts = len(_loose_parts(bm))
     vol = bm.calc_volume(signed=True) * wall.matrix_world.determinant()
     bm.free()
-    assert parts >= 2 and abs(vol - (6 * 0.3 * 3 - 2 * 0.3 * 2)) < 1e-3, (parts, vol, reports)
+    assert parts >= 2 and abs(vol - (6 * 0.3 * 3 - 2 * 0.3 * 2)) < 1e-3, (parts, vol)
     assert {m.name for m in wall.data.materials if m} == {"plaster"}       # (the doorway's faces: the wall's own)
+
+
+def test_blockout_shapes_are_brushes():
+    # every blockout shape, drawn on the floor: one closed part per convex piece, facing out, where it was drawn,
+    # and the map compiler's own check (convex brushes) has nothing to say about any of them
+    import bmesh
+    from mathutils import Vector
+    from hammerless.blender.drawbrush import Drawn, add_shape, carve_shape, frame_for, sizes
+    from hammerless.blender.extract import _loose_parts
+    from hammerless.core import blockshapes as bs
+    reset_scene()
+    add_box("floor", (40, 40, 0.5), (0, 0, -0.25))
+    upm = bpy.context.scene.hammerless.units_per_meter
+    sz = sizes(bpy.context.scene)
+    assert (sz.player_width, sz.player_height, sz.crouch_height, sz.step_height, sz.jump_height) == (32, 71, 55, 18, 64)
+    assert (sz.door_width, sz.door_height) == (56, 104)
+    n, u, v = frame_for(Vector((0, 0, 1)))
+    made = {}
+    for i, (key, _name, _d) in enumerate(bs.SHAPES):
+        x = -640 + 256 * (i % 5)
+        y = -256 + 512 * (i // 5)
+        d = Drawn(key, n, u, v, 0.0, x, y, x + 192, y + 96, 128, upm, sz)
+        obj = add_shape(bpy.context, d)
+        assert obj is not None, key
+        bm = bmesh.new()
+        bm.from_mesh(obj.data)
+        parts = _loose_parts(bm)
+        want = len(bs.build(key, *d.layout()[:3], sz))
+        vol = bm.calc_volume(signed=True) * upm ** 3
+        assert len(parts) == want, (key, len(parts), want)
+        assert vol > 0 and all(e.is_manifold for e in bm.edges), (key, vol)
+        xs = [vv.co.x * upm for vv in bm.verts]
+        assert min(xs) > x - 0.01 and max(xs) < x + 192.01, (key, min(xs), max(xs))
+        bm.free()
+        made[key] = obj
+    # stairs climb the way they were dragged, and the other way when flipped
+    def high_end(flip, a0, a1):
+        d = Drawn("STAIRS", n, u, v, 0.0, a0, 2000, a1, 2064, 64, upm, sz, flip=flip)
+        pts = [p for piece, _f in d.pieces() for p in piece]
+        top = max(p.z for p in pts)
+        return sum(p.x for p in pts if abs(p.z - top) < 1e-6) / sum(1 for p in pts if abs(p.z - top) < 1e-6)
+    assert high_end(False, 0, 128) > 64 > high_end(True, 0, 128)
+    assert high_end(False, 128, 0) < 64 < high_end(True, 128, 0)
+    # a wall's thickness goes to the side it was dragged towards
+    d = Drawn("WALL", n, u, v, 0.0, 0, 0, 256, -16, 128, upm, sz)
+    ys = [p.y for piece, _f in d.pieces() for p in piece]
+    assert (min(ys), max(ys)) == (-sz.wall_thickness, 0.0), (min(ys), max(ys))
+    # carving a cylinder out of a block: what is left is convex pieces, and less of it
+    block = made["BLOCK"]
+    bm = bmesh.new()
+    bm.from_mesh(block.data)
+    before = bm.calc_volume(signed=True) * upm ** 3
+    bm.free()
+    x = -640
+    hole = Drawn("CYLINDER", n, u, v, 128.0, x + 64, -256 + 16, x + 128, -256 + 80, -64, upm, sz)
+    assert carve_shape(bpy.context, hole) == 1
+    bm = bmesh.new()
+    bm.from_mesh(block.data)
+    after = bm.calc_volume(signed=True) * upm ** 3
+    parts = len(_loose_parts(bm))
+    bm.free()
+    cyl = sum(p.volume() for p in bs.build("CYLINDER", 64, 64, 64, sz))
+    assert parts > 4 and abs((before - after) - cyl) < 2.0, (parts, before - after, cyl)
+    # the whole lot through the export's checks: no brush is reported as not convex
+    bpy.ops.object.empty_add(location=(2, 12, 0.1))
+    sp = bpy.context.object
+    sp.hammerless.role, sp.hammerless.classname = "ENTITY", "info_survivor_position"
+    doc, log = export()
+    assert doc is not None, log[-600:]
+    bad = [l for l in log.splitlines() if l.startswith(("ERROR", "WARNING")) and "convex" in l.lower()]
+    assert not bad, bad[:3]
+    solids = sum(len(b.blocks("solid")) for b in doc if b.name in ("world", "entity"))
+    pieces = sum(len(bs.build(key, 192, sz.wall_thickness if key in bs.WALLS else 96, 128, sz)) for key in made if key != "BLOCK")
+    assert solids >= pieces, (solids, pieces)
+    # the player reference is the player's size and stays out of the map
+    assert bpy.ops.hammerless.blockout_player() == {"FINISHED"}
+    ref = bpy.context.object
+    dims = [round(c * upm, 2) for c in ref.dimensions]
+    assert dims == [32.0, 32.0, 71.0] and ref.hammerless.role == "IGNORE", dims
 
 
 def test_light_pattern_presets():

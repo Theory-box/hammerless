@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Blockout (new panel): draw shapes that are convex brushes.** Draw Brush has grown into a blockout tool. Drag a footprint on a surface, move the mouse for the height, click, and the tool stays on for the next shape. Ten shapes: Block, Wall, Doorway, Window, Archway, Floor, Stairs, Ramp, Cylinder and Room. Each is built from convex pieces from the start, one brush each: a doorway is three boxes, stairs a box per step, an archway a brush per segment.
+  - Keys while drawing: `1`-`0` or `Tab` pick the shape, `C` switches between adding and carving, `F` flips (stairs and ramps climb the other way, a wall's thickness goes to its other side), `R` turns a quarter, `[` `]` change the grid, `Ctrl` turns snapping off, right mouse or `Backspace` drops the shape being drawn, `Esc` leaves. The view can be moved while the tool is on.
+  - Carve works with every shape: the brushes it touches are cut into the convex pieces round it.
+  - Sizes and Player settings, with the game's own as defaults: the survivor is 32 wide and 71 tall (55 crouched), walks up steps of 18 and gets onto ledges of 64; the door opening is the game's interior door, 56 x 104. Stairs take their step count from Step Rise and never pass the player's Step Height. While you set a block's height the header says whether the player walks up it, jumps onto it, or can't.
+  - Player and Crouched reference boxes at the 3D cursor, never built into the map.
+  - Changed from Draw Brush: the mouse wheel zooms the view again (use `[` `]` for the grid), and the tool no longer ends after one shape unless Keep Drawing is off.
+
 ## 0.20.40 (test release, 2026-11-20)
 
 - **Custom see-through textures no longer cast solid shadows.** The light compiler read materials and textures only from the game's packed files and the `left4dead2` folder, so a prop or brush whose alpha-tested or translucent material lives in your own content folder (one added to `gameinfo.txt`) was treated as solid: decal planes on a window prop threw dark blocks on the wall, tree cards cast solid shadows. The build now tells the light compiler those folders (also for live lighting).

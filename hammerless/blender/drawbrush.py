@@ -1,9 +1,13 @@
-"""Draw Brush: drag a rectangle on a surface, move the mouse for its height, click: a new brush (Add), or that box
-carved out of every brush it touches (Carve). On the grid (game units), aligned to the surface (an axis-aligned
-surface gives an axis-aligned brush; a slope, a brush along the slope).
+"""Blockout: draw shapes that are convex brushes. Drag a footprint on a surface, move the mouse for the height,
+click: a block, wall, doorway, window, archway, floor, stairs, ramp, cylinder or room (core/blockshapes.py: every
+piece is convex, one brush each), added as an object or carved out of the brushes it touches (the brushes are cut
+into convex pieces round it, core/csg.py). On the grid (game units), aligned to the surface. The tool stays on
+until Esc.
 
-Keys: left mouse drag = the rectangle, then move = the height, click = done; Ctrl = no snapping; mouse wheel or
-[ ] = grid size; Esc / right mouse = cancel."""
+Keys: left drag = the footprint, then move = the height, click = place. 1-0 or Tab = the shape; C = add / carve;
+F = flip (stairs and ramps climb the other way, a wall's thickness goes to its other side); R = turn a quarter;
+[ ] = grid size; Ctrl = no snapping; right mouse or Backspace = drop the shape being drawn; Esc = leave the tool.
+The view moves as usual (middle mouse, wheel, numpad)."""
 from __future__ import annotations
 
 import math
@@ -12,14 +16,24 @@ import bpy
 
 from .mapcollection import select_new
 import gpu
-from bpy.props import EnumProperty, IntProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
 from bpy_extras import view3d_utils
 from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
 from mathutils.geometry import intersect_line_plane
 
+from ..core import blockshapes as bs
+
 GRIDS = (1, 2, 4, 8, 16, 32, 64, 128)
 _draw = {"handler": None, "op": None}
+SHAPE_ITEMS = [(key, name, text) for key, name, text in bs.SHAPES]
+SHAPE_KEYS = [key for key, _n, _t in bs.SHAPES]
+NUMBER_KEYS = ("ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE", "ZERO")
+# left alone, so the view can be moved while the tool is on
+NAVIGATION = {"MIDDLEMOUSE", "WHEELUPMOUSE", "WHEELDOWNMOUSE", "WHEELINMOUSE", "WHEELOUTMOUSE", "TRACKPADPAN",
+              "TRACKPADZOOM", "MOUSEROTATE", "MOUSESMARTZOOM", "NDOF_MOTION", "NUMPAD_0", "NUMPAD_1", "NUMPAD_2",
+              "NUMPAD_3", "NUMPAD_4", "NUMPAD_5", "NUMPAD_6", "NUMPAD_7", "NUMPAD_8", "NUMPAD_9", "NUMPAD_PERIOD",
+              "NUMPAD_PLUS", "NUMPAD_MINUS", "NUMPAD_SLASH", "NUMPAD_ASTERIX", "HOME", "ACCENT_GRAVE"}
 
 
 def frame_for(normal: Vector):
@@ -68,27 +82,225 @@ def box_sides(n, u, v, d0, a0, a1, b0, b1, h, tag):
             (tuple(n), d0 + c1, tag), (tuple(-n), -(d0 + c0), tag)]
 
 
+# ---------------------------------------------------------------- settings
+_D = bs.Sizes()            # (the defaults: the game's own)
+
+
+class HL_BlockoutSettings(bpy.types.PropertyGroup):
+    """What blockout shapes are sized by (game units). The defaults are core.blockshapes.Sizes': the game's own."""
+    grid: IntProperty(name="Grid", default=8, min=1, max=128, description="The grid shapes are drawn on, in game "
+                      "units ([ and ] change it while drawing)")
+    keep_drawing: BoolProperty(name="Keep Drawing", default=True,
+                               description="Stay in the tool after a shape, to draw the next (Esc leaves it)")
+    wall_thickness: FloatProperty(name="Wall Thickness", default=_D.wall_thickness, min=1, max=512,
+                                  description="How thick walls, doorways, windows, archways and a room's walls are")
+    floor_thickness: FloatProperty(name="Floor Thickness", default=_D.floor_thickness, min=1, max=512,
+                                   description="How thick a floor is, and a room's floor and ceiling")
+    door_width: FloatProperty(name="Door Width", default=_D.door_width, min=1, max=1024,
+                              description="The opening of a doorway and an archway. 56 x 104 is the game's "
+                                          "interior door (doormain01); its saferoom door is 68 x 105")
+    door_height: FloatProperty(name="Door Height", default=_D.door_height, min=1, max=1024,
+                               description="How tall a doorway's opening is, and the top of an archway")
+    window_width: FloatProperty(name="Window Width", default=_D.window_width, min=1, max=1024)
+    window_height: FloatProperty(name="Window Height", default=_D.window_height, min=1, max=1024)
+    window_sill: FloatProperty(name="Window Sill", default=_D.window_sill, min=0, max=1024,
+                               description="How far above the floor a window starts")
+    arch_segments: IntProperty(name="Arch Segments", default=_D.arch_segments, min=2, max=32,
+                               description="Brushes round an archway's curve")
+    step_rise: FloatProperty(name="Step Rise", default=_D.step_rise, min=1, max=64,
+                             description="How tall a stair's steps are, at most (never over the player's Step Height)")
+    cylinder_sides: IntProperty(name="Cylinder Sides", default=_D.cylinder_sides, min=3, max=64)
+    player_width: FloatProperty(name="Width", default=_D.player_width, min=1, max=256,
+                                description="The player's width. 32: a survivor's hull")
+    player_height: FloatProperty(name="Height", default=_D.player_height, min=1, max=512,
+                                 description="The player's standing height. 71: a survivor's hull")
+    crouch_height: FloatProperty(name="Crouch Height", default=_D.crouch_height, min=1, max=512,
+                                 description="The player's height crouched. 55: a survivor's hull")
+    step_height: FloatProperty(name="Step Height", default=_D.step_height, min=1, max=128,
+                               description="The tallest step the player walks up without jumping. 18: the game's")
+    jump_height: FloatProperty(name="Jump Height", default=_D.jump_height, min=1, max=512,
+                               description="The tallest ledge the player gets onto with a crouch-jump. 64: the height "
+                                           "the game's navigation treats as jumpable")
+
+
+def sizes(scene) -> bs.Sizes:
+    s = getattr(scene, "hl_blockout", None)
+    if s is None:
+        return bs.Sizes()
+    return bs.Sizes(**{k: getattr(s, k) for k in bs.Sizes.__dataclass_fields__})
+
+
+# ---------------------------------------------------------------- a drawn shape
+class Drawn:
+    """A shape as drawn: the surface's frame (n, u, v, and d0 along n, game units), the drag from (a0, b0) to
+    (a1, b1) along u, v, the height h (below the surface when negative), and how it is turned."""
+    def __init__(self, shape, n, u, v, d0, a0, b0, a1, b1, h, upm, sz=None, flip=False, turn=False):
+        self.shape, self.n, self.u, self.v, self.d0 = shape, n, u, v, d0
+        self.a0, self.b0, self.a1, self.b1, self.h, self.upm = a0, b0, a1, b1, h, upm
+        self.sz, self.flip, self.turn = sz or bs.Sizes(), flip, turn
+
+    def layout(self):
+        """(length, width, height, to_frame): the shape's own box and how a point (l, w, h) of it sits in the
+        surface's frame (a, b, c)."""
+        da, db = self.a1 - self.a0, self.b1 - self.b0
+        sign = lambda x: -1.0 if x < 0 else 1.0
+        if self.shape in bs.DIRECTED:
+            run_a = (abs(da) >= abs(db)) != self.turn
+            d_run, d_oth = (da, db) if run_a else (db, da)
+            start_run, start_oth = (self.a0, self.b0) if run_a else (self.b0, self.a0)
+            L, s_run, s_oth = abs(d_run), sign(d_run), sign(d_oth)
+            if self.shape in bs.WALLS:
+                W = self.sz.wall_thickness
+                if self.flip:                          # (a wall: its thickness to the other side)
+                    s_oth = -s_oth
+            else:
+                W = abs(d_oth)
+                if self.flip:                          # (stairs, a ramp: climbing the other way)
+                    start_run, s_run = start_run + s_run * L, -s_run
+        else:
+            run_a = True
+            L, W = abs(da), abs(db)
+            start_run, start_oth, s_run, s_oth = min(self.a0, self.a1), min(self.b0, self.b1), 1.0, 1.0
+        H = abs(self.h)
+        base = 0.0 if self.shape in bs.NO_HEIGHT else min(0.0, self.h)
+
+        def to_frame(p):
+            run, oth = start_run + s_run * p[0], start_oth + s_oth * p[1]
+            return (run, oth, base + p[2]) if run_a else (oth, run, base + p[2])
+        return L, W, H, to_frame
+
+    def ready(self) -> bool:
+        """Its footprint has an area (a wall's: a length)."""
+        L, W, _H, _f = self.layout()
+        return L > 0 and W > 0
+
+    def pieces(self):
+        """[(points in game units (world), faces)] per convex piece."""
+        L, W, H, to_frame = self.layout()
+        if self.shape not in bs.NO_HEIGHT and H <= 0:
+            return []
+        out = []
+        for p in bs.build(self.shape, L, W, H, self.sz):
+            pts = []
+            for q in p.points():
+                a, b, c = to_frame(q)
+                pts.append(self.u * a + self.v * b + self.n * (self.d0 + c))
+            out.append((pts, p.faces()))
+        return out
+
+    def size_text(self) -> str:
+        L, W, H, _f = self.layout()
+        return f"{L:g} x {W:g}" + ("" if self.shape in bs.NO_HEIGHT else f" x {H:g}")
+
+
+def add_shape(context, drawn: Drawn, material=None):
+    """The drawn shape as a new brush object: each convex piece its own closed part (one brush each)."""
+    pieces = drawn.pieces()
+    if not pieces:
+        return None
+    verts, faces = [], []
+    for pts, fs in pieces:
+        base = len(verts)
+        verts += [tuple(p / drawn.upm) for p in pts]
+        faces += [[base + i for i in f] for f in fs]
+    name = bs.NAMES.get(drawn.shape, "Brush") if drawn.shape != "BLOCK" else "Brush"
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(verts, [], faces)
+    me.validate()
+    if material is not None:
+        me.materials.append(material)
+    me.update()
+    obj = bpy.data.objects.new(name, me)
+    context.collection.objects.link(obj)
+    _outward(me)
+    for o in context.selected_objects:
+        o.select_set(False)
+    select_new(context, obj)
+    context.view_layer.objects.active = obj
+    return obj
+
+
+def carve_shape(context, drawn: Drawn, material=None) -> int:
+    """The drawn shape cut out of every brush it touches: each brush becomes the convex pieces round it. Returns
+    how many brush objects were cut."""
+    from ..core import csg
+    from .brushtools import CUTTER_TAG, _Side, read_brushes, write_brushes
+    from .extract import effective_role
+    from .mapcollection import map_objects
+    context.view_layer.update()
+    pieces = drawn.pieces()
+    if not pieces:
+        return 0
+    cutters = [[(n, d, CUTTER_TAG) for n, d in bs.planes([tuple(p) for p in pts], fs)] for pts, fs in pieces]
+    every = [p / drawn.upm for pts, _f in pieces for p in pts]
+    lo = Vector([min(c[i] for c in every) for i in range(3)])
+    hi = Vector([max(c[i] for c in every) for i in range(3)])
+    inside = map_objects(context.scene)
+    n = 0
+    for obj in context.scene.objects:
+        if obj.type != "MESH" or obj.name not in inside or not obj.visible_get():
+            continue
+        if not (effective_role(obj) == "BRUSH" or obj.hammerless.classname == "func_detail"):
+            continue
+        bb = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
+        if any(min(v[i] for v in bb) > hi[i] or max(v[i] for v in bb) < lo[i] for i in range(3)):
+            continue
+        recs = {CUTTER_TAG: _Side(material, None, False)}
+        parts, recs = read_brushes(obj, drawn.upm, 0, recs)
+        out, touched = [], False
+        for sides, convex, raw in parts:
+            if not convex:
+                out.append(raw)
+                continue
+            now = [csg.intersect(sides, sides)]
+            for cutter in cutters:                     # (each of the shape's pieces out of what is left)
+                left = []
+                for piece in now:
+                    if piece is None:
+                        continue
+                    if csg.intersect(piece.sides, cutter) is None:
+                        left.append(piece)
+                    else:
+                        left += csg.subtract(piece.sides, cutter)
+                        touched = True
+                now = left
+            out += now
+        if touched:
+            write_brushes(obj, [p for p in out if p is not None], recs, drawn.upm)
+            n += 1
+    return n
+
+
 class HL_OT_draw_brush(bpy.types.Operator):
     bl_idname = "hammerless.draw_brush"
-    bl_label = "Draw Brush"
-    bl_description = ("Drag a rectangle on a surface, move the mouse for its height, click: a brush (Add), or that "
-                      "box carved out of the brushes it touches (Carve). Ctrl: no snapping; wheel / [ ]: grid size; "
-                      "Esc: cancel")
+    bl_label = "Draw Shape"
+    bl_description = ("Draw a blockout shape made of convex brushes: drag its footprint on a surface, move the mouse "
+                      "for its height, click. 1-0 / Tab: the shape; C: add or carve; F: flip; R: turn; [ ]: grid; "
+                      "Ctrl: no snapping; right mouse: drop the shape; Esc: leave the tool")
     bl_options = {"REGISTER", "UNDO"}
-    mode: EnumProperty(name="Mode", default="ADD", items=[("ADD", "Add", "A new brush"),
-                                                          ("CARVE", "Carve", "Carve it out of the brushes it touches")])
-    grid: IntProperty(name="Grid (units)", default=8, min=1, max=128)
+    mode: EnumProperty(name="Mode", default="ADD", items=[
+        ("ADD", "Add", "A new brush object"),
+        ("CARVE", "Carve", "Cut the shape out of the brushes it touches (they become the convex pieces round it)")])
+    shape: EnumProperty(name="Shape", default="BLOCK", items=SHAPE_ITEMS)
+    grid: IntProperty(name="Grid (units)", default=0, min=0, max=128, options={"SKIP_SAVE"},
+                      description="0: the Blockout panel's grid")
 
     @classmethod
     def poll(cls, context):
         return context.area is not None and context.area.type == "VIEW_3D" and context.mode == "OBJECT"
 
     # ------------------------------------------------------------ the surface under the mouse
+    def _mouse(self, event):
+        return event.mouse_x - self.region.x, event.mouse_y - self.region.y
+
+    def _over_view(self, event) -> bool:
+        x, y = self._mouse(event)
+        return 0 <= x < self.region.width and 0 <= y < self.region.height
+
     def _ray(self, context, event):
-        region, rv3d = context.region, context.region_data
-        co = (event.mouse_region_x, event.mouse_region_y)
-        return (view3d_utils.region_2d_to_origin_3d(region, rv3d, co),
-                view3d_utils.region_2d_to_vector_3d(region, rv3d, co))
+        co = self._mouse(event)
+        return (view3d_utils.region_2d_to_origin_3d(self.region, self.rv3d, co),
+                view3d_utils.region_2d_to_vector_3d(self.region, self.rv3d, co))
 
     def _hover(self, context, event):
         origin, direction = self._ray(context, event)
@@ -98,7 +310,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
             z = context.scene.cursor.location.z
             loc = intersect_line_plane(origin, origin + direction, Vector((0, 0, z)), Vector((0, 0, 1)))
             normal, obj, index = Vector((0, 0, 1)), None, -1
-            if loc is None:
+            if loc is None or direction.z >= -1e-4:   # (looking at the horizon or the sky)
                 return None
         return loc, normal, obj, index
 
@@ -111,24 +323,43 @@ class HL_OT_draw_brush(bpy.types.Operator):
         g = p * self.upm
         return _snap(g.dot(self.u), self.grid, snap), _snap(g.dot(self.v), self.grid, snap)
 
-    # ------------------------------------------------------------ the box
-    def _box(self):
-        """The 8 corners (Blender units) of the box drawn so far, or None."""
+    def _drawn(self):
         if self.a0 is None:
             return None
-        return box_corners(self.n, self.u, self.v, self.d0, self.a0, self.a1, self.b0, self.b1, self.h, self.upm)
+        return Drawn(self.shape, self.n, self.u, self.v, self.d0, self.a0, self.b0, self.a1, self.b1, self.h,
+                     self.upm, self.sz, self.flip, self.turn)
 
-    def _sides(self, tag):
-        return box_sides(self.n, self.u, self.v, self.d0, self.a0, self.a1, self.b0, self.b1, self.h, tag)
+    def _edges(self):
+        """The lines of the shape drawn so far (Blender units), as point pairs."""
+        d = self._drawn()
+        if d is None:
+            return []
+        if self.stage == "DRAG" and self.shape not in bs.NO_HEIGHT:       # (its footprint, a grid cell tall)
+            d.h = float(self.grid) if self.mode == "ADD" else -float(self.grid)
+        out, seen = [], set()
+        for pts, faces in d.pieces():
+            for f in faces:
+                for i in range(len(f)):
+                    a, b = pts[f[i]], pts[f[(i + 1) % len(f)]]
+                    key = tuple(sorted((tuple(round(c, 3) for c in a), tuple(round(c, 3) for c in b))))
+                    if key not in seen:
+                        seen.add(key)
+                        out += [tuple(a / self.upm), tuple(b / self.upm)]
+        return out
 
     # ------------------------------------------------------------ modal
     def invoke(self, context, event):
+        self.region = next((r for r in context.area.regions if r.type == "WINDOW"), context.region)
+        self.rv3d = context.space_data.region_3d
         self.upm = context.scene.hammerless.units_per_meter
-        self.stage = "HOVER"
-        self.a0 = self.b0 = self.a1 = self.b1 = None
-        self.h = 0.0
-        self.hit_obj, self.hit_index = None, -1
-        self.marker = None
+        self.settings = getattr(context.scene, "hl_blockout", None)
+        self.sz = sizes(context.scene)
+        if not self.grid:
+            self.grid = self.settings.grid if self.settings is not None else 8
+        self.keep = self.settings.keep_drawing if self.settings is not None else False
+        self.flip = self.turn = False
+        self.made = 0
+        self._start_over()
         self.n, self.u, self.v = Vector((0, 0, 1)), Vector((1, 0, 0)), Vector((0, 1, 0))
         self.p0, self.d0 = Vector((0, 0, 0)), 0.0
         _draw["op"] = self
@@ -138,16 +369,28 @@ class HL_OT_draw_brush(bpy.types.Operator):
         self._status(context)
         return {"RUNNING_MODAL"}
 
+    def _start_over(self):
+        self.stage = "HOVER"
+        self.a0 = self.b0 = self.a1 = self.b1 = None
+        self.h = 0.0
+        self.hit_obj, self.hit_index = None, -1
+        self.marker = None
+
     def _status(self, context):
-        what = "Carve" if self.mode == "CARVE" else "Add"
-        if self.stage == "HOVER":
-            text = f"Draw Brush ({what}): drag a rectangle on a surface"
+        what = bs.NAMES[self.shape] + (" (carve)" if self.mode == "CARVE" else "")
+        d = self._drawn()
+        if self.stage == "HOVER" or d is None:
+            text = f"{what}: drag its footprint on a surface"
         elif self.stage == "DRAG":
-            text = f"{abs(self.a1 - self.a0):g} x {abs(self.b1 - self.b0):g}: release, then set the height"
+            text = f"{what} {d.size_text().rsplit(' x ', 1)[0] if self.shape not in bs.NO_HEIGHT else d.size_text()}"
         else:
-            text = f"{abs(self.a1 - self.a0):g} x {abs(self.b1 - self.b0):g} x {abs(self.h):g}: click to finish"
-        context.area.header_text_set(f"{text}   grid {self.grid}  (wheel / [ ] changes it, Ctrl: no snap, Esc: "
-                                     "cancel)")
+            reach = {"step": "the player walks up it", "jump": "the player jumps onto it",
+                     "wall": "too tall to get onto"}[bs.reach(self.h, self.sz)]
+            text = f"{what} {d.size_text()}" + (f" ({reach})" if self.mode == "ADD" and self.shape in (
+                "BLOCK", "CYLINDER", "FLOOR") else "") + ": click to place"
+        context.area.header_text_set(
+            f"{text}   |   grid {self.grid} [ ]   1-0 / Tab: shape   C: add / carve   F: flip   R: turn   "
+            "Ctrl: no snap   right mouse: drop   Esc: done")
         context.area.tag_redraw()
 
     def _end(self, context):
@@ -155,20 +398,46 @@ class HL_OT_draw_brush(bpy.types.Operator):
         if _draw["handler"] is not None:
             bpy.types.SpaceView3D.draw_handler_remove(_draw["handler"], "WINDOW")
             _draw["handler"] = None
+        if self.settings is not None and self.settings.grid != self.grid:
+            self.settings.grid = self.grid
         context.area.header_text_set(None)
         context.area.tag_redraw()
 
     def modal(self, context, event):
         snap = not event.ctrl
-        if event.type in ("ESC", "RIGHTMOUSE") and event.value == "PRESS":
+        if event.type == "ESC" and event.value == "PRESS":
             self._end(context)
-            return {"CANCELLED"}
-        if event.type in ("WHEELUPMOUSE", "RIGHT_BRACKET") and event.value == "PRESS":
-            self.grid = GRIDS[min(len(GRIDS) - 1, GRIDS.index(self.grid) + 1)] if self.grid in GRIDS else 8
-        elif event.type in ("WHEELDOWNMOUSE", "LEFT_BRACKET") and event.value == "PRESS":
-            self.grid = GRIDS[max(0, GRIDS.index(self.grid) - 1)] if self.grid in GRIDS else 8
+            return {"FINISHED"} if self.made else {"CANCELLED"}
+        if event.type in NAVIGATION or (event.type == "LEFTMOUSE" and event.alt):
+            return {"PASS_THROUGH"}                    # (the view: orbit, pan, zoom, numpad views)
+        if self.stage == "HOVER" and not self._over_view(event):
+            return {"PASS_THROUGH"}                    # (over a panel: its settings can be changed meanwhile)
+        if event.value == "PRESS":
+            if event.type in ("RIGHTMOUSE", "BACK_SPACE"):
+                if self.stage == "HOVER" and event.type == "RIGHTMOUSE":
+                    self._end(context)
+                    return {"FINISHED"} if self.made else {"CANCELLED"}
+                self._start_over()
+            elif event.type == "RIGHT_BRACKET":
+                self.grid = GRIDS[min(len(GRIDS) - 1, GRIDS.index(self.grid) + 1)] if self.grid in GRIDS else 8
+            elif event.type == "LEFT_BRACKET":
+                self.grid = GRIDS[max(0, GRIDS.index(self.grid) - 1)] if self.grid in GRIDS else 8
+            elif event.type in NUMBER_KEYS and NUMBER_KEYS.index(event.type) < len(SHAPE_KEYS):
+                self.shape = SHAPE_KEYS[NUMBER_KEYS.index(event.type)]
+            elif event.type == "TAB":
+                self.shape = SHAPE_KEYS[(SHAPE_KEYS.index(self.shape) + (-1 if event.shift else 1)) % len(SHAPE_KEYS)]
+            elif event.type == "C":
+                self.mode = "CARVE" if self.mode == "ADD" else "ADD"
+                if self.stage == "HEIGHT":
+                    self.h = -self.h
+            elif event.type == "F":
+                self.flip = not self.flip
+            elif event.type == "R":
+                self.turn = not self.turn
+        self.sz = sizes(context.scene)                 # (a size changed in the panel shows at once)
         if self.stage == "HOVER":
             got = self._hover(context, event)
+            self.marker = None
             if got is not None:
                 loc, normal, obj, index = got
                 self.n, self.u, self.v = frame_for(normal)
@@ -186,8 +455,10 @@ class HL_OT_draw_brush(bpy.types.Operator):
             if p is not None:
                 self.a1, self.b1 = self._coords(p, snap)
             if event.type == "LEFTMOUSE" and event.value == "RELEASE":
-                if self.a1 == self.a0 or self.b1 == self.b0:
-                    self.stage, self.a0 = "HOVER", None          # (no area: start again)
+                if not self._drawn().ready():
+                    self._start_over()                 # (no area: start again)
+                elif self.shape in bs.NO_HEIGHT:
+                    return self._place(context)
                 else:
                     self.stage = "HEIGHT"
                     self.h = float(self.grid) if self.mode == "ADD" else -float(self.grid)
@@ -195,7 +466,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
             origin, direction = self._ray(context, event)
             centre = self.u * ((self.a0 + self.a1) / 2) + self.v * ((self.b0 + self.b1) / 2) + self.n * self.d0
             centre /= self.upm
-            # (the point on the line up through the rectangle's centre nearest the mouse ray)
+            # (the point on the line up through the footprint's centre nearest the mouse ray)
             w = origin - centre
             b = direction.dot(self.n)
             dd = direction.dot(w)
@@ -205,82 +476,79 @@ class HL_OT_draw_brush(bpy.types.Operator):
                 t = (e - b * dd) / den
                 self.h = _snap(t * self.upm, self.grid, snap)
             if event.type == "LEFTMOUSE" and event.value == "PRESS" and self.h != 0.0:
-                self._end(context)
-                return self._finish(context)
+                return self._place(context)
         self._status(context)
         return {"RUNNING_MODAL"}
 
     # ------------------------------------------------------------ the result
-    def _finish(self, context):
-        mat = None
+    def _material(self):
         if self.hit_obj is not None and self.hit_obj.type == "MESH" and self.hit_index >= 0:
             me = self.hit_obj.data
             if self.hit_index < len(me.polygons):
                 mi = me.polygons[self.hit_index].material_index
                 slots = self.hit_obj.material_slots
-                mat = slots[mi].material if mi < len(slots) else None
-        if self.mode == "ADD":
-            corners = self._box()
-            me = bpy.data.meshes.new("Brush")
-            faces = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
-            me.from_pydata([tuple(c) for c in corners], [], faces)
-            me.validate()
-            if mat is not None:
-                me.materials.append(mat)
-            me.update()
-            obj = bpy.data.objects.new("Brush", me)
-            context.collection.objects.link(obj)
-            _outward(me)
-            for o in context.selected_objects:
-                o.select_set(False)
-            select_new(context, obj)
-            context.view_layer.objects.active = obj
-            self.report({"INFO"}, f"Brush {abs(self.a1 - self.a0):g} x {abs(self.b1 - self.b0):g} x {abs(self.h):g}")
-            return {"FINISHED"}
-        return self._carve(context, mat)
+                return slots[mi].material if mi < len(slots) else None
+        return None
 
-    def _carve(self, context, mat):
-        from ..core import csg
-        from .brushtools import CUTTER_TAG, _Side, read_brushes, write_brushes
-        from .extract import effective_role
-        from .mapcollection import map_objects
-        context.view_layer.update()
-        cutter = self._sides(CUTTER_TAG)
-        corners = self._box()
-        lo = Vector([min(c[i] for c in corners) for i in range(3)])
-        hi = Vector([max(c[i] for c in corners) for i in range(3)])
-        inside = map_objects(context.scene)
-        n = 0
-        for obj in context.scene.objects:
-            if obj.type != "MESH" or obj.name not in inside or not obj.visible_get():
-                continue
-            if not (effective_role(obj) == "BRUSH" or obj.hammerless.classname == "func_detail"):
-                continue
-            bb = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
-            if any(min(v[i] for v in bb) > hi[i] or max(v[i] for v in bb) < lo[i] for i in range(3)):
-                continue
-            recs = {CUTTER_TAG: _Side(mat, None, False)}
-            parts, recs = read_brushes(obj, self.upm, 0, recs)
-            out, touched = [], False
-            for sides, convex, raw in parts:
-                if not convex:
-                    out.append(raw)
-                    continue
-                if csg.intersect(sides, cutter) is None:
-                    out.append(csg.intersect(sides, sides))
-                    continue
-                out += csg.subtract(sides, cutter)
-                touched = True
-            if touched:
-                write_brushes(obj, [p for p in out if p is not None], recs, self.upm)
-                n += 1
-        self.report({"INFO"} if n else {"WARNING"},
-                    f"Carved {n} brush object{'s' if n != 1 else ''}" if n else "The box touches no brush")
+    def _place(self, context):
+        drawn, mat = self._drawn(), self._material()
+        if self.mode == "ADD":
+            obj = add_shape(context, drawn, mat)
+            if obj is not None:
+                self.made += 1
+                self.report({"INFO"}, f"{bs.NAMES[self.shape]} {drawn.size_text()}: {len(drawn.pieces())} brush(es)")
+        else:
+            n = carve_shape(context, drawn, mat)
+            self.made += bool(n)
+            self.report({"INFO"} if n else {"WARNING"},
+                        f"Carved {n} brush object{'s' if n != 1 else ''}" if n else "The shape touches no brush")
+        if not self.keep:
+            self._end(context)
+            return {"FINISHED"}
+        try:
+            bpy.ops.ed.undo_push(message=f"Draw {bs.NAMES[self.shape]}")       # (Ctrl+Z afterwards: a shape at a time)
+        except RuntimeError:
+            pass
+        self._start_over()
+        self._status(context)
+        return {"RUNNING_MODAL"}
+
+
+class HL_OT_blockout_player(bpy.types.Operator):
+    bl_idname = "hammerless.blockout_player"
+    bl_label = "Player Reference"
+    bl_description = ("Add a box the size of the player (the Blockout panel's Width and Height) at the 3D cursor, to "
+                      "judge scale by. It isn't built into the map")
+    bl_options = {"REGISTER", "UNDO"}
+    crouched: BoolProperty(name="Crouched", default=False)
+
+    def execute(self, context):
+        sz = sizes(context.scene)
+        upm = context.scene.hammerless.units_per_meter
+        w = sz.player_width / 2 / upm
+        h = (sz.crouch_height if self.crouched else sz.player_height) / upm
+        verts = [(x, y, z) for z in (0.0, h) for x, y in ((-w, -w), (w, -w), (w, w), (-w, w))]
+        faces = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+        name = "Player crouched (reference)" if self.crouched else "Player (reference)"
+        me = bpy.data.meshes.new(name)
+        me.from_pydata(verts, [], faces)
+        me.update()
+        obj = bpy.data.objects.new(name, me)
+        obj.location = context.scene.cursor.location
+        obj.hammerless.role = "IGNORE"
+        obj.display_type = "WIRE"
+        obj.show_in_front = True
+        obj.hide_render = True
+        context.collection.objects.link(obj)
+        for o in context.selected_objects:
+            o.select_set(False)
+        select_new(context, obj)
+        context.view_layer.objects.active = obj
         return {"FINISHED"}
 
 
 def _outward(me) -> None:
-    """Faces facing out (the box's winding depends on which way the height went)."""
+    """Faces facing out (a piece's winding depends on which way it was drawn)."""
     import bmesh
     bm = bmesh.new()
     bm.from_mesh(me)
@@ -299,16 +567,11 @@ def _draw_overlay():
         colour = (1.0, 0.35, 0.25, 1.0) if op.mode == "CARVE" else (0.3, 1.0, 0.45, 1.0)
         gpu.state.line_width_set(2.0)
         gpu.state.depth_test_set("NONE")
-        box = op._box() if op.stage != "HOVER" else None
-        if box is not None:
-            edges = [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)]
-            pts = [tuple(box[i]) for e in edges for i in e]
-            shader.bind()
-            shader.uniform_float("color", colour)
-            batch_for_shader(shader, "LINES", {"pos": pts}).draw(shader)
-        elif op.marker is not None:
+        pts = op._edges() if op.stage != "HOVER" else []
+        if not pts and op.marker is not None:
             m, s = op.marker, 4.0 / op.upm
             pts = [tuple(m + op.u * s), tuple(m - op.u * s), tuple(m + op.v * s), tuple(m - op.v * s)]
+        if pts:
             shader.bind()
             shader.uniform_float("color", colour)
             batch_for_shader(shader, "LINES", {"pos": pts}).draw(shader)
@@ -317,17 +580,95 @@ def _draw_overlay():
         pass
 
 
-CLASSES = (HL_OT_draw_brush,)
+class HL_PT_blockout(bpy.types.Panel):
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Hammerless"
+    bl_label = "Blockout"
+    bl_order = 3
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        layout = self.layout
+        s = context.scene.hl_blockout
+        grid = layout.grid_flow(row_major=True, columns=2, even_columns=True, even_rows=True, align=True)
+        for i, (key, name, _text) in enumerate(bs.SHAPES):
+            op = grid.operator("hammerless.draw_brush", text=f"{(i + 1) % 10}  {name}")
+            op.shape, op.mode = key, "ADD"
+        row = layout.row(align=True)
+        op = row.operator("hammerless.draw_brush", text="Carve a Shape Out", icon="MOD_BOOLEAN")
+        op.shape, op.mode = "BLOCK", "CARVE"
+        col = layout.column(align=True)
+        col.scale_y = 0.8
+        col.label(text="Drag a footprint, move for height, click", icon="INFO")
+        col.label(text="1-0 shape, C carve, F flip, R turn, Esc done")
+        row = layout.row(align=True)
+        row.prop(s, "grid")
+        row.prop(s, "keep_drawing", text="", icon="FILE_REFRESH")
+        row = layout.row(align=True)
+        row.operator("hammerless.blockout_player", text="Player", icon="USER").crouched = False
+        row.operator("hammerless.blockout_player", text="Crouched").crouched = True
+
+
+class HL_PT_blockout_sizes(bpy.types.Panel):
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Hammerless"
+    bl_label = "Sizes"
+    bl_parent_id = "HL_PT_blockout"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        s = context.scene.hl_blockout
+        col = self.layout.column(align=True)
+        col.use_property_split = True
+        col.use_property_decorate = False
+        for key in ("wall_thickness", "floor_thickness"):
+            col.prop(s, key)
+        col.separator()
+        for key in ("door_width", "door_height", "arch_segments"):
+            col.prop(s, key)
+        col.separator()
+        for key in ("window_width", "window_height", "window_sill"):
+            col.prop(s, key)
+        col.separator()
+        col.prop(s, "step_rise")
+        col.prop(s, "cylinder_sides")
+
+
+class HL_PT_blockout_player(bpy.types.Panel):
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Hammerless"
+    bl_label = "Player"
+    bl_parent_id = "HL_PT_blockout"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        s = context.scene.hl_blockout
+        col = self.layout.column(align=True)
+        col.use_property_split = True
+        col.use_property_decorate = False
+        for key in ("player_width", "player_height", "crouch_height", "step_height", "jump_height"):
+            col.prop(s, key)
+        self.layout.label(text="Defaults: Left 4 Dead 2's survivor", icon="INFO")
+
+
+CLASSES = (HL_BlockoutSettings, HL_OT_draw_brush, HL_OT_blockout_player, HL_PT_blockout, HL_PT_blockout_sizes,
+           HL_PT_blockout_player)
 
 
 def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
+    bpy.types.Scene.hl_blockout = bpy.props.PointerProperty(type=HL_BlockoutSettings)
 
 
 def unregister():
     if _draw["handler"] is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_draw["handler"], "WINDOW")
         _draw["handler"] = None
+    if hasattr(bpy.types.Scene, "hl_blockout"):
+        del bpy.types.Scene.hl_blockout
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)
