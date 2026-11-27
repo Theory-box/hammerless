@@ -142,6 +142,31 @@ def finish():
 steps += [lambda: ev("MOUSEMOVE", "NOTHING", 0.1, 0.9), lambda: ev("ESC", "PRESS", 0.1, 0.9),
           lambda: ev("ESC", "RELEASE", 0.1, 0.9), setup]      # (the splash screen goes first)
 steps += drag(0.45, 0.50, 0.58, 0.40, 0.58, 0.60) + [after_block]
+
+
+def sidebar_spot():
+    """Window coordinates of an empty spot low in the sidebar (which lies over the 3D view)."""
+    _win, area, _region = view()
+    area.spaces.active.show_region_ui = True
+    ui = next(r for r in area.regions if r.type == "UI")
+    return ui.x + ui.width // 2, ui.y + 12
+
+
+def click_sidebar(value):
+    def go():
+        x, y = sidebar_spot()
+        view()[0].event_simulate("LEFTMOUSE", value, x=x, y=y)
+    return go
+
+
+def after_sidebar():
+    op = drawbrush._draw["op"]
+    check(op is not None and op.stage == "HOVER" and len(meshes()) == 1,
+          "a click on the sidebar over the view starts no shape")
+
+
+steps += [lambda: sidebar_spot(), lambda: view()[0].event_simulate("MOUSEMOVE", "NOTHING", x=sidebar_spot()[0], y=sidebar_spot()[1]),
+          click_sidebar("PRESS"), after_sidebar, click_sidebar("RELEASE")]      # (checked while it is held)
 steps += [lambda: ev("SEVEN", "PRESS", 0.5, 0.5), lambda: ev("SEVEN", "RELEASE", 0.5, 0.5)]
 steps += drag(0.25, 0.42, 0.38, 0.38, 0.38, 0.55) + [after_stairs]
 steps += [lambda: ev("THREE", "PRESS", 0.5, 0.5), lambda: ev("THREE", "RELEASE", 0.5, 0.5)]
@@ -179,6 +204,51 @@ steps += [lambda: ev("C", "PRESS", 0.5, 0.5), lambda: ev("C", "RELEASE", 0.5, 0.
           lambda: ev("MOUSEMOVE", "NOTHING", 0.3, 0.7), lambda: ev("LEFTMOUSE", "PRESS", 0.3, 0.7),
           lambda: ev("MOUSEMOVE", "NOTHING", 0.4, 0.75), lambda: ev("RIGHTMOUSE", "PRESS", 0.4, 0.75),
           lambda: ev("RIGHTMOUSE", "RELEASE", 0.4, 0.75), lambda: ev("LEFTMOUSE", "RELEASE", 0.4, 0.75), after_drop]
+
+
+def press_again():
+    """A shape button pressed while the tool is on: the running tool takes the shape, no second tool starts."""
+    win, area, region = view()
+    first = drawbrush._draw["op"]
+    with bpy.context.temp_override(window=win, area=area, region=region):
+        r = bpy.ops.hammerless.draw_brush("INVOKE_DEFAULT", shape="RAMP", mode="ADD")
+    check(r == {"CANCELLED"} and drawbrush._draw["op"] is first and first.shape == "RAMP",
+          "a shape button while the tool is on changes its shape (no second tool)")
+
+
+def ground(x, y):
+    """Where a spot on the ground (game units) is in the 3D view, as fractions."""
+    from bpy_extras import view3d_utils
+    from mathutils import Vector
+    _win, area, region = view()
+    upm = bpy.context.scene.hammerless.units_per_meter
+    xy = view3d_utils.location_3d_to_region_2d(region, area.spaces.active.region_3d, Vector((x / upm, y / upm, 0)))
+    return xy.x / region.width, xy.y / region.height
+
+
+def line_then_block():
+    """A wall drawn as a straight line, switched to a block before the click: nothing with no size is placed."""
+    g = lambda kind, value, x, y: (lambda: ev(kind, value, *ground(x, y)))
+    return ([lambda: ev("TWO", "PRESS", 0.5, 0.5), lambda: ev("TWO", "RELEASE", 0.5, 0.5),
+             g("MOUSEMOVE", "NOTHING", -320, -400), g("LEFTMOUSE", "PRESS", -320, -400),
+             g("MOUSEMOVE", "NOTHING", -256, -400), g("MOUSEMOVE", "NOTHING", -192, -400),
+             g("LEFTMOUSE", "RELEASE", -192, -400),
+             lambda: state.__setitem__("line", (drawbrush._draw["op"].stage, drawbrush._draw["op"].a0,
+                                                drawbrush._draw["op"].b0, drawbrush._draw["op"].a1,
+                                                drawbrush._draw["op"].b1)),
+             lambda: ev("ONE", "PRESS", 0.5, 0.5), lambda: ev("ONE", "RELEASE", 0.5, 0.5),
+             g("LEFTMOUSE", "PRESS", -192, -400), g("LEFTMOUSE", "RELEASE", -192, -400)])
+
+
+def after_line():
+    stage, a0, b0, a1, b1 = state["line"]
+    straight = a0 == a1 or b0 == b1
+    print("TOOL      wall drawn from", (a0, b0), "to", (a1, b1), "stage", stage)
+    check(stage == "HEIGHT" and straight, "the wall was drawn as a straight line")
+    check(len(meshes()) == 3 and tool_on(), "a line switched to a block places nothing and the tool stays on")
+
+
+steps += [press_again] + line_then_block() + [after_line]
 steps += [lambda: ev("ESC", "PRESS", 0.5, 0.5), lambda: ev("ESC", "RELEASE", 0.5, 0.5), finish]
 
 

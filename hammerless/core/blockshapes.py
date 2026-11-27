@@ -158,8 +158,10 @@ def build(shape: str, length: float, width: float, height: float, s: Sizes | Non
         pts = []
         for k in range(n + 1):
             a = math.pi * k / n
-            pts.append((float(round(mid - r_l * math.cos(a))) if 0 < k < n else (l0 if k == 0 else l1),
-                        spring + r_h * math.sin(a)))
+            x = l0 if k == 0 else l1 if k == n else min(l1, max(l0, float(round(mid - r_l * math.cos(a)))))
+            if pts and x < pts[-1][0]:                  # (whole units, but never back past the point before)
+                x = pts[-1][0]
+            pts.append((x, spring + r_h * math.sin(a)))
         for (xa, ya), (xb, yb) in zip(pts, pts[1:]):       # a strip over each segment, up to the wall's top
             out += _across([(xa, ya), (xb, yb), (xb, H), (xa, H)], 0, W)
         return out

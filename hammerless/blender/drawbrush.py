@@ -25,6 +25,7 @@ from mathutils.geometry import intersect_line_plane
 from ..core import blockshapes as bs
 
 GRIDS = (1, 2, 4, 8, 16, 32, 64, 128)
+MAX_HEIGHT = 16384.0          # (game units: half the height of a Source map)
 _draw = {"handler": None, "op": None}
 SHAPE_ITEMS = [(key, name, text) for key, name, text in bs.SHAPES]
 SHAPE_KEYS = [key for key, _n, _t in bs.SHAPES]
@@ -252,7 +253,11 @@ def carve_shape(context, drawn: Drawn, material=None) -> int:
             if not convex:
                 out.append(raw)
                 continue
-            now = [csg.intersect(sides, sides)]
+            whole = csg.intersect(sides, sides)
+            if whole is None:                          # (no solid to cut, e.g. a flat part: kept as it is)
+                out.append(raw)
+                continue
+            now = [whole]
             for cutter in cutters:                     # (each of the shape's pieces out of what is left)
                 left = []
                 for piece in now:
@@ -266,6 +271,8 @@ def carve_shape(context, drawn: Drawn, material=None) -> int:
                 now = left
             out += now
         if touched:
+            if obj.data.users > 1:                     # (linked duplicates: only the one the shape touches is cut)
+                obj.data = obj.data.copy()
             write_brushes(obj, [p for p in out if p is not None], recs, drawn.upm)
             n += 1
     return n
@@ -293,9 +300,25 @@ class HL_OT_draw_brush(bpy.types.Operator):
     def _mouse(self, event):
         return event.mouse_x - self.region.x, event.mouse_y - self.region.y
 
-    def _over_view(self, event) -> bool:
+    def _pick_view(self, context, event) -> None:
+        """The 3D view the mouse is in (quad view has four), while no shape is being drawn."""
+        for r in context.area.regions:
+            if r.type == "WINDOW" and r.data is not None and r.x <= event.mouse_x < r.x + r.width \
+                    and r.y <= event.mouse_y < r.y + r.height:
+                self.region, self.rv3d = r, r.data
+                return
+
+    def _over_view(self, context, event) -> bool:
+        """The mouse is on the 3D view itself: inside it, and not on a sidebar, toolbar or header lying over it
+        (Blender draws those on top of the view: a click there is theirs)."""
         x, y = self._mouse(event)
-        return 0 <= x < self.region.width and 0 <= y < self.region.height
+        if not (0 <= x < self.region.width and 0 <= y < self.region.height):
+            return False
+        for r in context.area.regions:
+            if r.type != "WINDOW" and r.width > 1 and r.height > 1 and \
+                    r.x <= event.mouse_x < r.x + r.width and r.y <= event.mouse_y < r.y + r.height:
+                return False
+        return True
 
     def _ray(self, context, event):
         co = self._mouse(event)
@@ -349,13 +372,24 @@ class HL_OT_draw_brush(bpy.types.Operator):
 
     # ------------------------------------------------------------ modal
     def invoke(self, context, event):
+        running = _draw["op"]
+        if running is not None:                        # (already on: its shape and mode change, no second tool)
+            try:
+                running.shape, running.mode = self.shape, self.mode
+                running._start_over()
+                running._status(context)
+                return {"CANCELLED"}
+            except ReferenceError:                     # (it died without leaving, e.g. a file was opened)
+                _draw["op"] = None
         self.region = next((r for r in context.area.regions if r.type == "WINDOW"), context.region)
-        self.rv3d = context.space_data.region_3d
+        self.rv3d = self.region.data if getattr(self.region, "data", None) is not None else context.space_data.region_3d
         self.upm = context.scene.hammerless.units_per_meter
         self.settings = getattr(context.scene, "hl_blockout", None)
         self.sz = sizes(context.scene)
         if not self.grid:
             self.grid = self.settings.grid if self.settings is not None else 8
+        elif self.settings is not None:            # (asked for by the caller: the panel's follows)
+            self.settings.grid = self.grid
         self.keep = self.settings.keep_drawing if self.settings is not None else False
         self.flip = self.turn = False
         self.made = 0
@@ -377,12 +411,15 @@ class HL_OT_draw_brush(bpy.types.Operator):
         self.marker = None
 
     def _status(self, context):
+        if context.area is None:
+            return
         what = bs.NAMES[self.shape] + (" (carve)" if self.mode == "CARVE" else "")
         d = self._drawn()
         if self.stage == "HOVER" or d is None:
             text = f"{what}: drag its footprint on a surface"
         elif self.stage == "DRAG":
-            text = f"{what} {d.size_text().rsplit(' x ', 1)[0] if self.shape not in bs.NO_HEIGHT else d.size_text()}"
+            L, W, _H, _f = d.layout()
+            text = f"{what} {L:g} x {W:g}: release" + ("" if self.shape in bs.NO_HEIGHT else ", then set the height")
         else:
             reach = {"step": "the player walks up it", "jump": "the player jumps onto it",
                      "wall": "too tall to get onto"}[bs.reach(self.h, self.sz)]
@@ -398,19 +435,38 @@ class HL_OT_draw_brush(bpy.types.Operator):
         if _draw["handler"] is not None:
             bpy.types.SpaceView3D.draw_handler_remove(_draw["handler"], "WINDOW")
             _draw["handler"] = None
-        if self.settings is not None and self.settings.grid != self.grid:
-            self.settings.grid = self.grid
-        context.area.header_text_set(None)
-        context.area.tag_redraw()
+        if context.area is not None:
+            context.area.header_text_set(None)
+            context.area.tag_redraw()
+
+    def cancel(self, context):
+        self._end(context)
 
     def modal(self, context, event):
+        try:
+            return self._modal(context, event)
+        except Exception as ex:                        # (never left half on: the overlay and header go)
+            self._end(context)
+            from .ops import error_text
+            self.report({"ERROR"}, error_text("Draw Shape", ex))
+            return {"CANCELLED"}
+
+    def _modal(self, context, event):
         snap = not event.ctrl
+        if context.area is None:                       # (its view was closed)
+            self._end(context)
+            return {"CANCELLED"}
         if event.type == "ESC" and event.value == "PRESS":
             self._end(context)
             return {"FINISHED"} if self.made else {"CANCELLED"}
-        if event.type in NAVIGATION or (event.type == "LEFTMOUSE" and event.alt):
+        if event.type in NAVIGATION or (event.type == "LEFTMOUSE" and event.alt and self.stage == "HOVER"):
             return {"PASS_THROUGH"}                    # (the view: orbit, pan, zoom, numpad views)
-        if self.stage == "HOVER" and not self._over_view(event):
+        if self.settings is not None and self.settings.grid != self.grid:
+            self.grid = self.settings.grid             # (changed in the panel)
+        if self.stage == "HOVER":
+            self._pick_view(context, event)
+        click = event.type == "LEFTMOUSE" and event.value in ("PRESS", "DOUBLE_CLICK")
+        if self.stage == "HOVER" and not self._over_view(context, event):
             return {"PASS_THROUGH"}                    # (over a panel: its settings can be changed meanwhile)
         if event.value == "PRESS":
             if event.type in ("RIGHTMOUSE", "BACK_SPACE"):
@@ -418,10 +474,12 @@ class HL_OT_draw_brush(bpy.types.Operator):
                     self._end(context)
                     return {"FINISHED"} if self.made else {"CANCELLED"}
                 self._start_over()
-            elif event.type == "RIGHT_BRACKET":
-                self.grid = GRIDS[min(len(GRIDS) - 1, GRIDS.index(self.grid) + 1)] if self.grid in GRIDS else 8
-            elif event.type == "LEFT_BRACKET":
-                self.grid = GRIDS[max(0, GRIDS.index(self.grid) - 1)] if self.grid in GRIDS else 8
+            elif event.type in ("RIGHT_BRACKET", "LEFT_BRACKET"):
+                up = event.type == "RIGHT_BRACKET"
+                at = GRIDS.index(self.grid) if self.grid in GRIDS else GRIDS.index(8) - (1 if up else -1)
+                self.grid = GRIDS[max(0, min(len(GRIDS) - 1, at + (1 if up else -1)))]
+                if self.settings is not None:
+                    self.settings.grid = self.grid
             elif event.type in NUMBER_KEYS and NUMBER_KEYS.index(event.type) < len(SHAPE_KEYS):
                 self.shape = SHAPE_KEYS[NUMBER_KEYS.index(event.type)]
             elif event.type == "TAB":
@@ -445,7 +503,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
                 self.d0 = (loc * self.upm).dot(self.n)
                 a, b = self._coords(loc, snap)
                 self.marker = (self.u * a + self.v * b + self.n * self.d0) / self.upm
-                if event.type == "LEFTMOUSE" and event.value == "PRESS":
+                if click:
                     self.hit_obj, self.hit_index = obj, index
                     self.a0, self.b0 = a, b
                     self.a1, self.b1 = a, b
@@ -472,10 +530,10 @@ class HL_OT_draw_brush(bpy.types.Operator):
             dd = direction.dot(w)
             e = self.n.dot(w)
             den = 1.0 - b * b
-            if abs(den) > 1e-6:
+            if abs(den) > 0.003:                       # (looking nearly straight along it, the mouse says nothing)
                 t = (e - b * dd) / den
-                self.h = _snap(t * self.upm, self.grid, snap)
-            if event.type == "LEFTMOUSE" and event.value == "PRESS" and self.h != 0.0:
+                self.h = max(-MAX_HEIGHT, min(MAX_HEIGHT, _snap(t * self.upm, self.grid, snap)))
+            if click and self.h != 0.0:
                 return self._place(context)
         self._status(context)
         return {"RUNNING_MODAL"}
@@ -492,6 +550,12 @@ class HL_OT_draw_brush(bpy.types.Operator):
 
     def _place(self, context):
         drawn, mat = self._drawn(), self._material()
+        if drawn is None or not drawn.ready() or not drawn.pieces():
+            # (nothing to place: e.g. a wall drawn as a line, then switched to a block)
+            self.report({"WARNING"}, f"That {bs.NAMES[self.shape].lower()} has no size: draw it again")
+            self._start_over()
+            self._status(context)
+            return {"RUNNING_MODAL"}
         if self.mode == "ADD":
             obj = add_shape(context, drawn, mat)
             if obj is not None:
@@ -502,7 +566,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
             self.made += bool(n)
             self.report({"INFO"} if n else {"WARNING"},
                         f"Carved {n} brush object{'s' if n != 1 else ''}" if n else "The shape touches no brush")
-        if not self.keep:
+        if not (self.settings.keep_drawing if self.settings is not None else self.keep):
             self._end(context)
             return {"FINISHED"}
         try:

@@ -94,6 +94,26 @@ class Shapes(unittest.TestCase):
             edges = sorted({q[0] for p in steps for q in p.points()})
             self.assertTrue(all(abs(e - round(e)) < 1e-9 for e in edges), "treads on whole units")
 
+    def test_arch_with_odd_sizes_keeps_its_strips_in_order(self):
+        for door, length, seg in ((56.7, 128, 32), (56.7, 57.9, 32), (3.3, 9.1, 8), (200.5, 128.25, 5), (7, 9, 32)):
+            s = bs.Sizes(door_width=door, arch_segments=seg)
+            pieces = bs.build("ARCH", length, 8, 160, s)
+            strips = [p for p in pieces if p.axis == 1]
+            for p in strips:
+                self.assertTrue(convex(p.poly), (door, length, seg, p.poly))
+                xs = [q[0] for q in p.poly]
+                self.assertGreater(max(xs) - min(xs), 1e-6)
+            spans = sorted((min(q[0] for q in p.poly), max(q[0] for q in p.poly)) for p in strips)
+            for (a0, a1), (b0, b1) in zip(spans, spans[1:]):
+                self.assertLessEqual(a1, b0 + 1e-9, (door, length, seg, "strips overlap"))
+            boxes = [p for p in pieces if p.axis == 2]
+            if len(boxes) == 2 and strips:
+                left = max(q[0] for q in boxes[0].poly)
+                right = min(q[0] for q in boxes[1].poly)
+                lo, hi = sorted((left, right))
+                self.assertGreaterEqual(spans[0][0], lo - 1e-9)
+                self.assertLessEqual(spans[-1][1], hi + 1e-9)
+
     def test_reach(self):
         self.assertEqual(bs.reach(18), "step")
         self.assertEqual(bs.reach(19), "jump")
