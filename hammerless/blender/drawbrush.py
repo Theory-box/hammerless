@@ -1,5 +1,5 @@
 """Blockout: draw shapes that are convex brushes. Click a surface, move and click for the footprint, move and click
-for the height (nothing is held down): a block, wall, doorway, window, archway, floor, stairs, ramp, cylinder or room (core/blockshapes.py: every
+for the height (nothing is held down): a block, wall, doorway, window, arch, floor, stairs, ramp, cylinder or room (core/blockshapes.py: every
 piece is convex, one brush each), added as an object or carved out of the brushes it touches (the brushes are cut
 into convex pieces round it, core/csg.py). On the grid (game units), aligned to the surface. The tool stays on
 until Esc.
@@ -97,20 +97,23 @@ class HL_BlockoutSettings(bpy.types.PropertyGroup):
     keep_drawing: BoolProperty(name="Keep Drawing", default=True,
                                description="Stay in the tool after a shape, to draw the next (Esc leaves it)")
     wall_thickness: FloatProperty(name="Wall Thickness", default=_D.wall_thickness, min=1, max=512,
-                                  description="How thick walls, doorways, windows, archways and a room's walls are")
+                                  description="How thick walls, doorways, windows, arches and a room's walls are")
     floor_thickness: FloatProperty(name="Floor Thickness", default=_D.floor_thickness, min=1, max=512,
                                    description="How thick a floor is, and a room's floor and ceiling")
     door_width: FloatProperty(name="Door Width", default=_D.door_width, min=1, max=1024,
-                              description="The opening of a doorway and an archway. 56 x 104 is the game's "
+                              description="The opening of a doorway. 56 x 104 is the game's "
                                           "interior door (doormain01); its saferoom door is 68 x 105")
     door_height: FloatProperty(name="Door Height", default=_D.door_height, min=1, max=1024,
-                               description="How tall a doorway's opening is, and the top of an archway")
+                               description="How tall a doorway's opening is")
     window_width: FloatProperty(name="Window Width", default=_D.window_width, min=1, max=1024)
     window_height: FloatProperty(name="Window Height", default=_D.window_height, min=1, max=1024)
     window_sill: FloatProperty(name="Window Sill", default=_D.window_sill, min=0, max=1024,
                                description="How far above the floor a window starts")
     arch_segments: IntProperty(name="Arch Segments", default=_D.arch_segments, min=2, max=32,
-                               description="Brushes round an archway's curve")
+                               description="Brushes round an arch's curve")
+    arch_crown: FloatProperty(name="Arch Crown", default=_D.arch_crown, min=0, max=1024,
+                              description="Solid left above the top of an arch's opening. 0: the opening reaches the "
+                                          "top of the arch as drawn")
     step_rise: FloatProperty(name="Step Rise", default=_D.step_rise, min=1, max=64,
                              description="How tall a stair's steps are, at most (never over the player's Step Height)")
     cylinder_sides: IntProperty(name="Cylinder Sides", default=_D.cylinder_sides, min=3, max=64)
@@ -800,7 +803,10 @@ class HL_PT_blockout_sizes(bpy.types.Panel):
         for key in ("wall_thickness", "floor_thickness"):
             col.prop(s, key)
         col.separator()
-        for key in ("door_width", "door_height", "arch_segments"):
+        for key in ("door_width", "door_height"):
+            col.prop(s, key)
+        col.separator()
+        for key in ("arch_segments", "arch_crown"):
             col.prop(s, key)
         col.separator()
         for key in ("window_width", "window_height", "window_sill"):

@@ -3,7 +3,8 @@
 A shape is built in its own box: l along its length (the way stairs climb, a wall runs), w across, h up, from
 (0, 0, 0) to (length, width, height), in game units. It comes out as a list of Prism: a convex polygon in two of
 those axes pushed along the third. Every piece is convex by construction, so each is one Source brush: a wall with
-a door is three boxes, stairs a box per step, an arch a strip per segment. Nothing here is cut or decomposed after
+a door is three boxes, stairs a box per step, an arch a strip per segment (the arch is only the round top of an
+opening, as long and tall as it is drawn: put it over a doorway of any size). Nothing here is cut or decomposed after
 the fact.
 
     pieces = build("STAIRS", 128, 64, 64, Sizes())
@@ -20,7 +21,8 @@ SHAPES = [
     ("WALL", "Wall", "A wall along the drag, as thick as Wall Thickness"),
     ("DOORWAY", "Doorway", "A wall with a door opening (three brushes)"),
     ("WINDOW", "Window", "A wall with a window opening (four brushes)"),
-    ("ARCH", "Archway", "A wall with a round-topped opening (a brush per arch segment)"),
+    ("ARCH", "Arch", "The round top of an opening, as long and tall as you draw it, to put over a doorway of any "
+                     "size (a brush per arch segment)"),
     ("FLOOR", "Floor", "A slab as thick as Floor Thickness, its top where you draw"),
     ("STAIRS", "Stairs", "Solid stairs climbing the way you drag (a brush per step)"),
     ("RAMP", "Ramp", "A wedge climbing the way you drag (one brush)"),
@@ -48,6 +50,7 @@ class Sizes:
     window_height: float = 48.0
     window_sill: float = 40.0
     arch_segments: int = 8
+    arch_crown: float = 0.0             # (solid left above the top of the arch's opening)
     step_rise: float = 8.0
     cylinder_sides: int = 16
     player_width: float = 32.0
@@ -136,7 +139,23 @@ def build(shape: str, length: float, width: float, height: float, s: Sizes | Non
         return _box(0, L, 0, W, -s.floor_thickness, 0)
     if shape == "BLOCK" or shape == "WALL":
         return _box(0, L, 0, W, 0, H)
-    if shape in ("DOORWAY", "WINDOW", "ARCH"):
+    if shape == "ARCH":
+        # the top of an opening: the box drawn, less a half ellipse standing on its bottom corners and reaching its
+        # top (or Arch Crown below it). A strip over each segment of the curve, from the curve up to the top.
+        r_h = H - min(max(0.0, s.arch_crown), max(0.0, H - 1.0))
+        n = max(2, int(s.arch_segments))
+        pts = []
+        for k in range(n + 1):
+            a = math.pi * k / n
+            x = 0.0 if k == 0 else L if k == n else min(L, max(0.0, float(round(L / 2.0 * (1.0 - math.cos(a))))))
+            if pts and x < pts[-1][0]:                  # (whole units, but never back past the point before)
+                x = pts[-1][0]
+            pts.append((x, 0.0 if k in (0, n) else min(H, r_h * math.sin(a))))
+        out = []
+        for (xa, ya), (xb, yb) in zip(pts, pts[1:]):
+            out += _across([(xa, ya), (xb, yb), (xb, H), (xa, H)], 0, W)
+        return out or _box(0, L, 0, W, 0, H)
+    if shape in ("DOORWAY", "WINDOW"):
         wide = s.window_width if shape == "WINDOW" else s.door_width
         gap = _opening(L, wide)
         if gap is None:
@@ -148,23 +167,7 @@ def build(shape: str, length: float, width: float, height: float, s: Sizes | Non
             top = min(sill + s.window_height, H)
             return out + _box(l0, l1, 0, W, 0, sill) + _box(l0, l1, 0, W, top, H)
         top = min(s.door_height, H)
-        if shape == "DOORWAY":
-            return out + _box(l0, l1, 0, W, top, H)
-        # the arch: straight sides up to where it springs, then a half circle (flattened when the opening is low)
-        r_l = (l1 - l0) / 2.0
-        r_h = min(r_l, top)
-        spring, mid = top - r_h, (l0 + l1) / 2.0
-        n = max(2, int(s.arch_segments))
-        pts = []
-        for k in range(n + 1):
-            a = math.pi * k / n
-            x = l0 if k == 0 else l1 if k == n else min(l1, max(l0, float(round(mid - r_l * math.cos(a)))))
-            if pts and x < pts[-1][0]:                  # (whole units, but never back past the point before)
-                x = pts[-1][0]
-            pts.append((x, spring + r_h * math.sin(a)))
-        for (xa, ya), (xb, yb) in zip(pts, pts[1:]):       # a strip over each segment, up to the wall's top
-            out += _across([(xa, ya), (xb, yb), (xb, H), (xa, H)], 0, W)
-        return out
+        return out + _box(l0, l1, 0, W, top, H)
     if shape == "STAIRS":
         n = step_count(H, s.step_rise, s.step_height)
         n = max(1, min(n, int(L))) if L >= 1 else 1

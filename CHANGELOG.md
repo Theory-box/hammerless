@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Blockout: Arch is now only the round top of an opening.** It used to be a whole wall with an arched doorway in it. Now it is the curved piece alone, as long and as tall as you draw it, so it goes over a doorway of any size. New setting Arch Crown: solid left above the top of the opening (0 by default).
+
 ## 0.20.41 (test release, 2026-11-30)
 
 - **Blockout (new panel): draw shapes that are convex brushes.** Draw Brush has grown into a blockout tool. Click a surface, move and click for the footprint, move and click for the height, and the tool stays on for the next shape. Ten shapes: Block, Wall, Doorway, Window, Archway, Floor, Stairs, Ramp, Cylinder and Room. Each is built from convex pieces from the start, one brush each: a doorway is three boxes, stairs a box per step, an archway a brush per segment.

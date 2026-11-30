@@ -61,10 +61,10 @@ class Shapes(unittest.TestCase):
         self.assertAlmostEqual(vol("WINDOW", 128, 8, 128), 128 * 8 * 128 - s.window_width * s.window_height * 8)
         self.assertAlmostEqual(vol("RAMP", 128, 64, 64), 128 * 64 * 64 / 2)
         self.assertAlmostEqual(vol("STAIRS", 128, 64, 64), 128 * 64 * 64 * (8 + 1) / (2 * 8))     # 8 steps of 8
-        full = 128 * 8 * 128
-        arch = vol("ARCH", 128, 8, 128)                       # (less than a door's, more than a square opening's)
-        self.assertLess(arch, full)
-        self.assertGreater(arch, full - s.door_width * s.door_height * 8)
+        full = 128 * 8 * 64
+        arch = vol("ARCH", 128, 8, 64)                        # (the box less a half ellipse: what is left round it)
+        self.assertGreater(arch, full * (1 - math.pi / 4))
+        self.assertLess(arch, full * 0.3)
         room = vol("ROOM", 256, 192, 128)
         outer = 256 * 192 * (128 + 2 * s.floor_thickness)
         self.assertAlmostEqual(room, outer - (256 - 16) * (192 - 16) * 128)
@@ -73,7 +73,7 @@ class Shapes(unittest.TestCase):
         self.assertEqual(len(bs.build("DOORWAY", 128, 8, 128)), 3)
         self.assertEqual(len(bs.build("DOORWAY", 128, 8, 104)), 2)          # (no lintel: the door is the wall's height)
         self.assertEqual(len(bs.build("WINDOW", 128, 8, 128)), 4)
-        self.assertEqual(len(bs.build("ARCH", 128, 8, 128)), 2 + 8)
+        self.assertEqual(len(bs.build("ARCH", 128, 8, 64)), 8)              # (a strip per segment, no wall)
         self.assertEqual(len(bs.build("RAMP", 128, 64, 64)), 1)
         self.assertEqual(len(bs.build("CYLINDER", 64, 64, 128)), 1)
         self.assertEqual(len(bs.build("ROOM", 256, 192, 128)), 6)
@@ -94,25 +94,33 @@ class Shapes(unittest.TestCase):
             edges = sorted({q[0] for p in steps for q in p.points()})
             self.assertTrue(all(abs(e - round(e)) < 1e-9 for e in edges), "treads on whole units")
 
-    def test_arch_with_odd_sizes_keeps_its_strips_in_order(self):
-        for door, length, seg in ((56.7, 128, 32), (56.7, 57.9, 32), (3.3, 9.1, 8), (200.5, 128.25, 5), (7, 9, 32)):
-            s = bs.Sizes(door_width=door, arch_segments=seg)
-            pieces = bs.build("ARCH", length, 8, 160, s)
-            strips = [p for p in pieces if p.axis == 1]
-            for p in strips:
-                self.assertTrue(convex(p.poly), (door, length, seg, p.poly))
-                xs = [q[0] for q in p.poly]
-                self.assertGreater(max(xs) - min(xs), 1e-6)
-            spans = sorted((min(q[0] for q in p.poly), max(q[0] for q in p.poly)) for p in strips)
+    def test_arch_is_the_top_of_an_opening(self):
+        """Strips from end to end of what was drawn, in order, each up to the top; the opening stands on the bottom
+        corners and reaches the top less Arch Crown."""
+        for length, height, seg, crown in ((128, 64, 8, 0), (56, 28, 8, 0), (57.5, 40.25, 32, 0), (9.1, 3.3, 5, 0),
+                                           (128, 64, 8, 16), (200, 30, 7, 100), (3, 200, 32, 0), (64, 64, 2, 0)):
+            s = bs.Sizes(arch_segments=seg, arch_crown=crown)
+            pieces = bs.build("ARCH", length, 8, height, s)
+            what = (length, height, seg, crown)
+            self.assertTrue(pieces, what)
+            for p in pieces:
+                self.assertEqual(p.axis, 1, what)
+                self.assertTrue(convex(p.poly), (what, p.poly))
+                self.assertAlmostEqual(max(q[1] for q in p.poly), height, msg=str(what))
+                self.assertGreater(max(q[0] for q in p.poly) - min(q[0] for q in p.poly), 1e-6)
+            spans = sorted((min(q[0] for q in p.poly), max(q[0] for q in p.poly)) for p in pieces)
             for (a0, a1), (b0, b1) in zip(spans, spans[1:]):
-                self.assertLessEqual(a1, b0 + 1e-9, (door, length, seg, "strips overlap"))
-            boxes = [p for p in pieces if p.axis == 2]
-            if len(boxes) == 2 and strips:
-                left = max(q[0] for q in boxes[0].poly)
-                right = min(q[0] for q in boxes[1].poly)
-                lo, hi = sorted((left, right))
-                self.assertGreaterEqual(spans[0][0], lo - 1e-9)
-                self.assertLessEqual(spans[-1][1], hi + 1e-9)
+                self.assertLessEqual(a1, b0 + 1e-9, (what, "strips overlap"))
+                self.assertAlmostEqual(a1, b0, msg=f"{what}: a gap between strips")
+            self.assertAlmostEqual(spans[0][0], 0.0)
+            self.assertAlmostEqual(spans[-1][1], length)
+            if length >= 2 * seg:      # (narrower than its segments, the first ones have no width and are left out)
+                self.assertAlmostEqual(min(q[1] for p in pieces for q in p.poly), 0.0, msg=f"{what}: stands on its corners")
+            # how high the opening gets: the lowest solid over the middle
+            mid = length / 2
+            over = [p for p in pieces if min(q[0] for q in p.poly) <= mid <= max(q[0] for q in p.poly)]
+            left = min(min(q[1] for q in p.poly if abs(q[0] - mid) < length / 2) for p in over)
+            self.assertLessEqual(left, max(height - crown, 1.0) + 1e-6, what)
 
     def test_reach(self):
         self.assertEqual(bs.reach(18), "step")
