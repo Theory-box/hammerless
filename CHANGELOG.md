@@ -1,16 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.20.41 (test release, 2026-11-30)
 
-- **Blockout (new panel): draw shapes that are convex brushes.** Draw Brush has grown into a blockout tool. Drag a footprint on a surface, move the mouse for the height, click, and the tool stays on for the next shape. Ten shapes: Block, Wall, Doorway, Window, Archway, Floor, Stairs, Ramp, Cylinder and Room. Each is built from convex pieces from the start, one brush each: a doorway is three boxes, stairs a box per step, an archway a brush per segment.
-- **Blockout: undo and redo.** Ctrl+Z while the tool is on takes back the last shape or carve and the tool stays on; Ctrl+Shift+Z brings it back; Ctrl+Z while a shape is being drawn drops that shape. After leaving the tool, each Ctrl+Z takes back one shape (the first one used to do nothing).
-- **Blockout: draw on a face's grid.** Alt+click any face while the tool is on and shapes are drawn on that face's plane from then on, past its edges and over empty space, with the grid lined up with the face's longest edge and counted from one of its corners (so a turned or sloped brush gets a grid that fits it). The grid shows round the mouse. Alt+right click goes back to drawing on whatever is under the mouse, on the world's grid.
-- **Blockout: click, not drag.** A shape is drawn with clicks: click where it starts, move, click for its footprint, move, click for its height. Nothing has to be held down.
+- **Blockout (new panel): draw shapes that are convex brushes.** Draw Brush has grown into a blockout tool. Click a surface, move and click for the footprint, move and click for the height, and the tool stays on for the next shape. Ten shapes: Block, Wall, Doorway, Window, Archway, Floor, Stairs, Ramp, Cylinder and Room. Each is built from convex pieces from the start, one brush each: a doorway is three boxes, stairs a box per step, an archway a brush per segment.
   - Keys while drawing: `1`-`0` or `Tab` pick the shape, `C` switches between adding and carving, `F` flips (stairs and ramps climb the other way, a wall's thickness goes to its other side), `R` turns a quarter, `[` `]` change the grid, `Ctrl` turns snapping off, right mouse or `Backspace` drops the shape being drawn, `Esc` leaves. The view can be moved while the tool is on.
   - Carve works with every shape: the brushes it touches are cut into the convex pieces round it.
   - Sizes and Player settings, with the game's own as defaults: the survivor is 32 wide and 71 tall (55 crouched), walks up steps of 18 and gets onto ledges of 64; the door opening is the game's interior door, 56 x 104. Stairs take their step count from Step Rise and never pass the player's Step Height. While you set a block's height the header says whether the player walks up it, jumps onto it, or can't.
   - Player and Crouched reference boxes at the 3D cursor, never built into the map.
   - Changed from Draw Brush: the mouse wheel zooms the view again (use `[` `]` for the grid), and the tool no longer ends after one shape unless Keep Drawing is off.
+- **Blockout: undo and redo.** Ctrl+Z while the tool is on takes back the last shape or carve and the tool stays on; Ctrl+Shift+Z brings it back; Ctrl+Z while a shape is being drawn drops that shape. After leaving the tool, each Ctrl+Z takes back one shape (the first one used to do nothing).
+- **Blockout: draw on a face's grid.** Alt+click any face while the tool is on and shapes are drawn on that face's plane from then on, past its edges and over empty space, with the grid lined up with the face's longest edge and counted from one of its corners (so a turned or sloped brush gets a grid that fits it). The grid shows round the mouse. Alt+right click goes back to drawing on whatever is under the mouse, on the world's grid.
+- **Blockout: click, not drag.** A shape is drawn with clicks: click where it starts, move, click for its footprint, move, click for its height. Nothing has to be held down.
 
 ## 0.20.40 (test release, 2026-11-20)
 
