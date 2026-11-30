@@ -91,7 +91,7 @@ def drag(x0, y0, x1, y1, hx, hy):
     """Events for one shape: press at 0, drag to 1, release, move to h (the height), click."""
     return [lambda: ev("MOUSEMOVE", "NOTHING", x0, y0), lambda: ev("LEFTMOUSE", "PRESS", x0, y0),
             lambda: ev("MOUSEMOVE", "NOTHING", (x0 + x1) / 2, (y0 + y1) / 2), lambda: ev("MOUSEMOVE", "NOTHING", x1, y1),
-            lambda: ev("LEFTMOUSE", "RELEASE", x1, y1), lambda: ev("MOUSEMOVE", "NOTHING", hx, hy),
+            lambda: ev("LEFTMOUSE", "RELEASE", x1, y1), lambda: ev("LEFTMOUSE", "PRESS", x1, y1), lambda: ev("LEFTMOUSE", "RELEASE", x1, y1), lambda: ev("MOUSEMOVE", "NOTHING", hx, hy),
             lambda: ev("LEFTMOUSE", "PRESS", hx, hy), lambda: ev("LEFTMOUSE", "RELEASE", hx, hy)]
 
 
@@ -157,7 +157,7 @@ def first_block():
     """A 128 x 128 x 96 block in the middle of the ground (the same size whatever the window's)."""
     g = lambda kind, value, *p: (lambda: ev(kind, value, *spot(*p)))
     return [g("MOUSEMOVE", "NOTHING", -64, -64), g("LEFTMOUSE", "PRESS", -64, -64),
-            g("MOUSEMOVE", "NOTHING", 0, 0), g("MOUSEMOVE", "NOTHING", 64, 64), g("LEFTMOUSE", "RELEASE", 64, 64),
+            g("MOUSEMOVE", "NOTHING", 0, 0), g("MOUSEMOVE", "NOTHING", 64, 64), g("LEFTMOUSE", "RELEASE", 64, 64), g("LEFTMOUSE", "PRESS", 64, 64), g("LEFTMOUSE", "RELEASE", 64, 64),
             g("MOUSEMOVE", "NOTHING", 0, 0, 96), g("LEFTMOUSE", "PRESS", 0, 0, 96),
             g("LEFTMOUSE", "RELEASE", 0, 0, 96)]
 
@@ -216,7 +216,7 @@ def carve_events():
         return lambda: ev(kind, value, *on_block_top(dx, dy, dz))
     return [at_top("MOUSEMOVE", "NOTHING", 0.3, 0.3), at_top("LEFTMOUSE", "PRESS", 0.3, 0.3),
             at_top("MOUSEMOVE", "NOTHING", 0.5, 0.5), at_top("MOUSEMOVE", "NOTHING", 0.7, 0.7),
-            at_top("LEFTMOUSE", "RELEASE", 0.7, 0.7), at_top("MOUSEMOVE", "NOTHING", 0.5, 0.5, -40.0),
+            at_top("LEFTMOUSE", "RELEASE", 0.7, 0.7), at_top("LEFTMOUSE", "PRESS", 0.7, 0.7), at_top("LEFTMOUSE", "RELEASE", 0.7, 0.7), at_top("MOUSEMOVE", "NOTHING", 0.5, 0.5, -40.0),
             at_top("LEFTMOUSE", "PRESS", 0.5, 0.5, -40.0), at_top("LEFTMOUSE", "RELEASE", 0.5, 0.5, -40.0)]
 
 
@@ -253,7 +253,7 @@ def line_then_block():
     return ([lambda: ev("TWO", "PRESS", 0.5, 0.5), lambda: ev("TWO", "RELEASE", 0.5, 0.5),
              g("MOUSEMOVE", "NOTHING", -320, -400), g("LEFTMOUSE", "PRESS", -320, -400),
              g("MOUSEMOVE", "NOTHING", -256, -400), g("MOUSEMOVE", "NOTHING", -192, -400),
-             g("LEFTMOUSE", "RELEASE", -192, -400),
+             g("LEFTMOUSE", "RELEASE", -192, -400), g("LEFTMOUSE", "PRESS", -192, -400), g("LEFTMOUSE", "RELEASE", -192, -400),
              lambda: state.__setitem__("line", (drawbrush._draw["op"].stage, drawbrush._draw["op"].a0,
                                                 drawbrush._draw["op"].b0, drawbrush._draw["op"].a1,
                                                 drawbrush._draw["op"].b1)),

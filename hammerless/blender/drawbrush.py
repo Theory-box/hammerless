@@ -1,12 +1,15 @@
-"""Blockout: draw shapes that are convex brushes. Drag a footprint on a surface, move the mouse for the height,
-click: a block, wall, doorway, window, archway, floor, stairs, ramp, cylinder or room (core/blockshapes.py: every
+"""Blockout: draw shapes that are convex brushes. Click a surface, move and click for the footprint, move and click
+for the height (nothing is held down): a block, wall, doorway, window, archway, floor, stairs, ramp, cylinder or room (core/blockshapes.py: every
 piece is convex, one brush each), added as an object or carved out of the brushes it touches (the brushes are cut
 into convex pieces round it, core/csg.py). On the grid (game units), aligned to the surface. The tool stays on
 until Esc.
 
-Keys: left drag = the footprint, then move = the height, click = place. 1-0 or Tab = the shape; C = add / carve;
+Keys: click = start, move + click = the footprint, move + click = the height. 1-0 or Tab = the shape; C = add / carve;
 F = flip (stairs and ramps climb the other way, a wall's thickness goes to its other side); R = turn a quarter;
 [ ] = grid size; Ctrl = no snapping; right mouse or Backspace = drop the shape being drawn; Esc = leave the tool.
+Alt+click a face = draw on that face's grid from then on (its plane, carried on past its edges, lined up with its
+longest edge and one of its corners), whatever is under the mouse; Alt+right click = back to the surface under the
+mouse and the world's grid.
 The view moves as usual (middle mouse, wheel, numpad)."""
 from __future__ import annotations
 
@@ -281,9 +284,10 @@ def carve_shape(context, drawn: Drawn, material=None) -> int:
 class HL_OT_draw_brush(bpy.types.Operator):
     bl_idname = "hammerless.draw_brush"
     bl_label = "Draw Shape"
-    bl_description = ("Draw a blockout shape made of convex brushes: drag its footprint on a surface, move the mouse "
+    bl_description = ("Draw a blockout shape made of convex brushes: click a surface, move and click for its footprint, move "
                       "for its height, click. 1-0 / Tab: the shape; C: add or carve; F: flip; R: turn; [ ]: grid; "
-                      "Ctrl: no snapping; right mouse: drop the shape; Esc: leave the tool")
+                      "Ctrl: no snapping; Alt+click a face: draw on its grid (Alt+right click: back to normal); "
+                      "right mouse: drop the shape; Esc: leave the tool")
     bl_options = {"REGISTER", "UNDO"}
     mode: EnumProperty(name="Mode", default="ADD", items=[
         ("ADD", "Add", "A new brush object"),
@@ -325,8 +329,44 @@ class HL_OT_draw_brush(bpy.types.Operator):
         return (view3d_utils.region_2d_to_origin_3d(self.region, self.rv3d, co),
                 view3d_utils.region_2d_to_vector_3d(self.region, self.rv3d, co))
 
+    def _pick_plane(self, context, event) -> None:
+        """Alt+click: the face under the mouse becomes the grid (see the module's notes)."""
+        origin, direction = self._ray(context, event)
+        dg = context.evaluated_depsgraph_get()
+        hit, loc, normal, index, obj, matrix = context.scene.ray_cast(dg, origin, direction)
+        if not hit:
+            self.report({"WARNING"}, "Alt+click a face to draw on its grid")
+            return
+        n, wu, wv = frame_for(Vector(normal))
+        u, corner = None, Vector(loc)
+        if obj is not None and obj.type == "MESH":
+            me = obj.evaluated_get(dg).data
+            if 0 <= index < len(me.polygons):
+                pts = [matrix @ me.vertices[i].co for i in me.polygons[index].vertices]
+                longest = 1e-6
+                for i, a in enumerate(pts):
+                    e = pts[(i + 1) % len(pts)] - a
+                    e = e - n * e.dot(n)
+                    if e.length > longest:
+                        longest, u, corner = e.length, e.normalized(), a
+        if u is None or abs(u.dot(wu)) > 0.9999 or abs(u.dot(wv)) > 0.9999:
+            u, v = wu, wv                              # (square to the world: the world's own directions)
+        else:
+            v = n.cross(u).normalized()
+            u = v.cross(n)
+        g = corner * self.upm
+        self.plane = {"n": n, "u": u, "v": v, "d0": g.dot(n), "ou": g.dot(u), "ov": g.dot(v),
+                      "obj": obj.name if obj is not None else "", "index": index}
+        self.report({"INFO"}, "Drawing on that face's grid (Alt+right click: back to normal)")
+
     def _hover(self, context, event):
         origin, direction = self._ray(context, event)
+        if self.plane is not None:                    # (the picked face's plane, whatever is under the mouse)
+            pl = self.plane
+            loc = intersect_line_plane(origin, origin + direction, pl["n"] * (pl["d0"] / self.upm), pl["n"])
+            if loc is None or (loc - origin).dot(direction) <= 0:
+                return None
+            return loc, pl["n"], bpy.data.objects.get(pl["obj"]), pl["index"]
         dg = context.evaluated_depsgraph_get()
         hit, loc, normal, index, obj, _m = context.scene.ray_cast(dg, origin, direction)
         if not hit:                                   # (nothing under the mouse: the ground at the cursor's height)
@@ -344,7 +384,26 @@ class HL_OT_draw_brush(bpy.types.Operator):
     def _coords(self, p: Vector, snap: bool):
         """A point on the surface as snapped (a, b) along u, v, in game units."""
         g = p * self.upm
-        return _snap(g.dot(self.u), self.grid, snap), _snap(g.dot(self.v), self.grid, snap)
+        return (_snap(g.dot(self.u) - self.ou, self.grid, snap) + self.ou,
+                _snap(g.dot(self.v) - self.ov, self.grid, snap) + self.ov)
+
+    def _grid_lines(self) -> list:
+        """The picked grid round the mouse (Blender units, point pairs): shown while a face's grid is on."""
+        if self.plane is None or self.marker is None or self.stage != "HOVER":
+            return []
+        step = float(self.grid)
+        while step < 16:
+            step *= 2
+        g = self.marker * self.upm
+        a = round((g.dot(self.u) - self.ou) / step) * step + self.ou
+        b = round((g.dot(self.v) - self.ov) / step) * step + self.ov
+        base, r, out = self.n * self.d0, 8 * step, []
+        for k in range(-8, 9):
+            out += [(self.u * (a + k * step) + self.v * (b - r) + base) / self.upm,
+                    (self.u * (a + k * step) + self.v * (b + r) + base) / self.upm,
+                    (self.u * (a - r) + self.v * (b + k * step) + base) / self.upm,
+                    (self.u * (a + r) + self.v * (b + k * step) + base) / self.upm]
+        return [tuple(q) for q in out]
 
     def _drawn(self):
         if self.a0 is None:
@@ -393,6 +452,8 @@ class HL_OT_draw_brush(bpy.types.Operator):
         self.keep = self.settings.keep_drawing if self.settings is not None else False
         self.flip = self.turn = False
         self.made = 0
+        self.plane = None
+        self.ou = self.ov = 0.0
         self._start_over()
         self.n, self.u, self.v = Vector((0, 0, 1)), Vector((1, 0, 0)), Vector((0, 1, 0))
         self.p0, self.d0 = Vector((0, 0, 0)), 0.0
@@ -416,10 +477,11 @@ class HL_OT_draw_brush(bpy.types.Operator):
         what = bs.NAMES[self.shape] + (" (carve)" if self.mode == "CARVE" else "")
         d = self._drawn()
         if self.stage == "HOVER" or d is None:
-            text = f"{what}: drag its footprint on a surface"
+            text = f"{what}: click to start its footprint on " + ("the picked face's grid (Alt+right click: back to normal)"
+                                                         if self.plane is not None else "a surface")
         elif self.stage == "DRAG":
             L, W, _H, _f = d.layout()
-            text = f"{what} {L:g} x {W:g}: release" + ("" if self.shape in bs.NO_HEIGHT else ", then set the height")
+            text = f"{what} {L:g} x {W:g}: click" + ("" if self.shape in bs.NO_HEIGHT else ", then set the height")
         else:
             reach = {"step": "the player walks up it", "jump": "the player jumps onto it",
                      "wall": "too tall to get onto"}[bs.reach(self.h, self.sz)]
@@ -427,7 +489,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
                 "BLOCK", "CYLINDER", "FLOOR") else "") + ": click to place"
         context.area.header_text_set(
             f"{text}   |   grid {self.grid} [ ]   1-0 / Tab: shape   C: add / carve   F: flip   R: turn   "
-            "Ctrl: no snap   Ctrl+Z: undo   right mouse: drop   Esc: done")
+            "Ctrl: no snap   Alt+click: grid from a face   Ctrl+Z: undo   right mouse: drop   Esc: done")
         context.area.tag_redraw()
 
     def _end(self, context):
@@ -463,7 +525,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
             if event.value == "PRESS":
                 return self._undo(context, redo=event.shift)
             return {"RUNNING_MODAL"}
-        if event.type in NAVIGATION or (event.type == "LEFTMOUSE" and event.alt and self.stage == "HOVER"):
+        if event.type in NAVIGATION:
             return {"PASS_THROUGH"}                    # (the view: orbit, pan, zoom, numpad views)
         if self.settings is not None and self.settings.grid != self.grid:
             self.grid = self.settings.grid             # (changed in the panel)
@@ -472,6 +534,14 @@ class HL_OT_draw_brush(bpy.types.Operator):
         click = event.type == "LEFTMOUSE" and event.value in ("PRESS", "DOUBLE_CLICK")
         if self.stage == "HOVER" and not self._over_view(context, event):
             return {"PASS_THROUGH"}                    # (over a panel: its settings can be changed meanwhile)
+        if event.alt and self.stage == "HOVER" and event.type in ("LEFTMOUSE", "RIGHTMOUSE"):
+            if event.value in ("PRESS", "DOUBLE_CLICK"):       # (the grid: from a face, or back to normal)
+                if event.type == "LEFTMOUSE":
+                    self._pick_plane(context, event)
+                else:
+                    self.plane = None
+                self._status(context)
+            return {"RUNNING_MODAL"}
         if event.value == "PRESS":
             if event.type in ("RIGHTMOUSE", "BACK_SPACE"):
                 if self.stage == "HOVER" and event.type == "RIGHTMOUSE":
@@ -502,9 +572,14 @@ class HL_OT_draw_brush(bpy.types.Operator):
             self.marker = None
             if got is not None:
                 loc, normal, obj, index = got
-                self.n, self.u, self.v = frame_for(normal)
+                if self.plane is not None:
+                    pl = self.plane
+                    self.n, self.u, self.v, self.ou, self.ov = pl["n"], pl["u"], pl["v"], pl["ou"], pl["ov"]
+                else:
+                    self.n, self.u, self.v = frame_for(normal)
+                    self.ou = self.ov = 0.0
                 self.p0 = loc
-                self.d0 = (loc * self.upm).dot(self.n)
+                self.d0 = self.plane["d0"] if self.plane is not None else (loc * self.upm).dot(self.n)
                 a, b = self._coords(loc, snap)
                 self.marker = (self.u * a + self.v * b + self.n * self.d0) / self.upm
                 if click:
@@ -516,9 +591,9 @@ class HL_OT_draw_brush(bpy.types.Operator):
             p = self._to_plane(context, event)
             if p is not None:
                 self.a1, self.b1 = self._coords(p, snap)
-            if event.type == "LEFTMOUSE" and event.value == "RELEASE":
+            if click:                                  # (the second click: the footprint is set)
                 if not self._drawn().ready():
-                    self._start_over()                 # (no area: start again)
+                    pass                               # (no area yet: still drawing it)
                 elif self.shape in bs.NO_HEIGHT:
                     return self._place(context)
                 else:
@@ -659,6 +734,15 @@ def _draw_overlay():
         if not pts and op.marker is not None:
             m, s = op.marker, 4.0 / op.upm
             pts = [tuple(m + op.u * s), tuple(m - op.u * s), tuple(m + op.v * s), tuple(m - op.v * s)]
+        grid = op._grid_lines()
+        if grid:
+            gpu.state.blend_set("ALPHA")
+            gpu.state.line_width_set(1.0)
+            shader.bind()
+            shader.uniform_float("color", (0.45, 0.75, 1.0, 0.35))
+            batch_for_shader(shader, "LINES", {"pos": grid}).draw(shader)
+            gpu.state.blend_set("NONE")
+            gpu.state.line_width_set(2.0)
         if pts:
             shader.bind()
             shader.uniform_float("color", colour)
@@ -688,8 +772,10 @@ class HL_PT_blockout(bpy.types.Panel):
         op.shape, op.mode = "BLOCK", "CARVE"
         col = layout.column(align=True)
         col.scale_y = 0.8
-        col.label(text="Drag a footprint, move for height, click", icon="INFO")
+        col.label(text="Click, move, click; then the height, click", icon="INFO")
         col.label(text="1-0 shape, C carve, F flip, R turn, Esc done")
+        col.label(text="Alt+click a face: draw on its grid")
+        col.label(text="Alt+right click: back to normal")
         row = layout.row(align=True)
         row.prop(s, "grid")
         row.prop(s, "keep_drawing", text="", icon="FILE_REFRESH")

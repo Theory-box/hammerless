@@ -1,0 +1,220 @@
+"""The blockout tool's picked grid (Alt+click a face), driven with simulated mouse and keys in a Blender window.
+
+    blender --factory-startup --enable-event-simulate --python tests/blender/check_blockout_grid.py
+
+A box turned 30 degrees stands on the ground. Alt+click its top: a block then drawn over empty ground lands at the
+top's height, its sides parallel to the turned box's, its corners on the grid counted from the box's corner.
+Alt+right click: the tool stays on and the next block is on the ground, square to the world. Also: Alt+click its
+sloped side draws on that slope's plane. Prints GRID lines and quits Blender; exit 1 on a failure.
+"""
+import math
+import os
+import sys
+from pathlib import Path
+
+import bpy
+from mathutils import Euler, Matrix, Vector
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import hammerless
+
+hammerless.register()
+from hammerless.blender import drawbrush
+
+fails = []
+steps = []
+state = {"i": 0}
+TURN = math.radians(30)
+ALONG = Vector((math.cos(TURN), math.sin(TURN), 0.0))
+
+
+def check(ok, what):
+    print("GRID", "ok  " if ok else "FAIL", what)
+    if not ok:
+        fails.append(what)
+
+
+def view():
+    win = bpy.context.window_manager.windows[0]
+    area = next(a for a in win.screen.areas if a.type == "VIEW_3D")
+    region = next(r for r in area.regions if r.type == "WINDOW")
+    return win, area, region
+
+
+def upm():
+    return bpy.context.scene.hammerless.units_per_meter
+
+
+def spot(x, y, z=0.0):
+    from bpy_extras import view3d_utils
+    _win, area, region = view()
+    xy = view3d_utils.location_3d_to_region_2d(region, area.spaces.active.region_3d, Vector((x, y, z)) / upm())
+    return xy.x / region.width, xy.y / region.height
+
+
+def ev(kind, value, fx, fy, **mods):
+    win, _area, region = view()
+    win.event_simulate(kind, value, x=int(region.x + region.width * fx), y=int(region.y + region.height * fy), **mods)
+
+
+def g(kind, value, *p, **mods):
+    return lambda: ev(kind, value, *spot(*p), **mods)
+
+
+def op():
+    return drawbrush._draw["op"]
+
+
+def setup():
+    for o in list(bpy.data.objects):
+        bpy.data.objects.remove(o, do_unlink=True)
+    win, area, region = view()
+    rv3d = area.spaces.active.region_3d
+    rv3d.view_perspective = "PERSP"
+    rv3d.view_location = Vector((0, 0, 0))
+    rv3d.view_rotation = Euler((1.0, 0.0, 0.6)).to_quaternion()
+    rv3d.view_distance = 22.0
+    area.spaces.active.clip_end = 1000
+    bpy.context.scene.hl_blockout.keep_drawing = True
+    # the turned box: 128 x 64 x 96 units, its top at 96
+    me = bpy.data.meshes.new("Turned")
+    hx, hy, hz = 64 / upm(), 32 / upm(), 96 / upm()
+    vs = [(-hx, -hy, 0), (hx, -hy, 0), (hx, hy, 0), (-hx, hy, 0), (-hx, -hy, hz), (hx, -hy, hz), (hx, hy, hz), (-hx, hy, hz)]
+    fs = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+    me.from_pydata(vs, [], fs)
+    me.update()
+    box = bpy.data.objects.new("Turned", me)
+    box.rotation_euler = (0, 0, TURN)
+    bpy.context.scene.collection.objects.link(box)
+    bpy.context.view_layer.update()
+    with bpy.context.temp_override(window=win, area=area, region=region):
+        bpy.ops.hammerless.draw_brush("INVOKE_DEFAULT", shape="BLOCK", mode="ADD")
+    check(op() is not None, "the tool starts")
+
+
+def block(x, y, z, size=64, h=64):
+    """Events for a block whose footprint is dragged from (x, y, z) and whose height click is h above it."""
+    def held():        # (drawn with clicks: nothing is held, and letting go of the first click sets nothing)
+        check(op().stage == "DRAG", "after a click and a move the footprint is still being drawn (no holding)")
+    return [g("MOUSEMOVE", "NOTHING", x, y, z), g("LEFTMOUSE", "PRESS", x, y, z), g("LEFTMOUSE", "RELEASE", x, y, z),
+            g("MOUSEMOVE", "NOTHING", x + size / 2, y + size / 2, z), g("MOUSEMOVE", "NOTHING", x + size, y + size, z),
+            held, g("LEFTMOUSE", "PRESS", x + size, y + size, z),
+            g("LEFTMOUSE", "RELEASE", x + size, y + size, z),
+            g("MOUSEMOVE", "NOTHING", x + size / 2, y + size / 2, z + h),
+            g("LEFTMOUSE", "PRESS", x + size / 2, y + size / 2, z + h),
+            g("LEFTMOUSE", "RELEASE", x + size / 2, y + size / 2, z + h)]
+
+
+def newest():
+    made = [o for o in bpy.data.objects if o.type == "MESH" and o.name != "Turned"]
+    return max(made, key=lambda o: o.name not in state.get("seen", ())) if made else None
+
+
+def corners(obj):
+    bpy.context.view_layer.update()
+    return [(obj.matrix_world @ v.co) * upm() for v in obj.data.vertices]
+
+
+def remember():
+    state["seen"] = {o.name for o in bpy.data.objects}
+
+
+def after_pick():
+    pl = op().plane
+    check(pl is not None, "Alt+click picks the face")
+    if pl is None:
+        return
+    check(abs(pl["n"].z - 1) < 1e-6 and abs(pl["d0"] - 96) < 1e-3, f"its plane is the box's top (height {pl['d0']:.2f})")
+    check(abs(abs(pl["u"].dot(ALONG)) - 1) < 1e-4, "its grid runs along the box's long edge")
+    check(op() is not None and op().stage == "HOVER", "Alt+click starts no shape")
+
+
+def after_on_grid():
+    o = newest()
+    check(o is not None, "a block is drawn while the face's grid is on")
+    if o is None:
+        return
+    cs = corners(o)
+    zs = sorted({round(c.z, 2) for c in cs})
+    print("GRID      heights:", zs)
+    check(len(zs) == 2 and abs(zs[0] - 96) < 0.01, "it stands on the top's plane, over empty ground")
+    across = Vector((-ALONG.y, ALONG.x, 0.0))
+    box = [(bpy.data.objects["Turned"].matrix_world @ v.co) * upm() for v in bpy.data.objects["Turned"].data.vertices]
+    oa, ob = box[4].dot(ALONG), box[4].dot(across)
+    offs = [((c.dot(ALONG) - oa) / 8, (c.dot(across) - ob) / 8) for c in cs]
+    check(all(abs(a - round(a)) < 1e-3 and abs(b - round(b)) < 1e-3 for a, b in offs),
+          "its corners are on the grid counted from the box's corner, along the box's edges")
+    spans = sorted({round(c.dot(ALONG), 2) for c in cs})
+    check(len(spans) == 2, "its sides are parallel to the turned box's")
+    remember()
+
+
+def after_clear():
+    check(op() is not None and op().plane is None and op().stage == "HOVER",
+          "Alt+right click goes back to normal and the tool stays on")
+
+
+def after_normal():
+    o = newest()
+    check(o is not None, "a block is drawn afterwards")
+    if o is None:
+        return
+    cs = corners(o)
+    check(abs(min(c.z for c in cs)) < 0.01, "it stands on the ground")
+    check(all(abs(c.x / 8 - round(c.x / 8)) < 1e-3 and abs(c.y / 8 - round(c.y / 8)) < 1e-3 for c in cs),
+          "its corners are on the world's grid")
+    remember()
+
+
+def side_spot():
+    """A point in the middle of the box's long side that faces the view."""
+    m = bpy.data.objects["Turned"].matrix_world
+    return (m @ Vector((0, -32 / upm(), 48 / upm()))) * upm()
+
+
+def after_side():
+    pl = op().plane
+    want = Matrix.Rotation(TURN, 3, "Z") @ Vector((0, -1, 0))
+    check(pl is not None and (pl["n"] - want).length < 1e-4, "Alt+click on a side picks that side's plane")
+    if pl is not None:
+        print("GRID      side normal:", tuple(round(c, 3) for c in pl["n"]))
+
+
+steps += [lambda: ev("MOUSEMOVE", "NOTHING", 0.1, 0.9), lambda: ev("ESC", "PRESS", 0.1, 0.9),
+          lambda: ev("ESC", "RELEASE", 0.1, 0.9), setup, remember]
+steps += [g("MOUSEMOVE", "NOTHING", 0, 0, 96), g("LEFTMOUSE", "PRESS", 0, 0, 96, alt=True), after_pick,
+          g("LEFTMOUSE", "RELEASE", 0, 0, 96, alt=True)]
+steps += block(250, -150, 96) + [after_on_grid]
+steps += [g("MOUSEMOVE", "NOTHING", 0, 0, 96), g("RIGHTMOUSE", "PRESS", 0, 0, 96, alt=True),
+          g("RIGHTMOUSE", "RELEASE", 0, 0, 96, alt=True), after_clear]
+steps += block(-330, -120, 0) + [after_normal]
+steps += [lambda: ev("MOUSEMOVE", "NOTHING", *spot(*side_spot())),
+          lambda: ev("LEFTMOUSE", "PRESS", *spot(*side_spot()), alt=True), after_side,
+          lambda: ev("LEFTMOUSE", "RELEASE", *spot(*side_spot()), alt=True)]
+
+
+def finish():
+    check(op() is not None, "the tool is still on at the end")
+    print("GRID", "FAILED: " + "; ".join(fails) if fails else "OK")
+    sys.stdout.flush()
+    os._exit(1 if fails else 0)
+
+
+steps += [finish]
+
+
+def run():
+    try:
+        steps[state["i"]]()
+    except Exception as ex:
+        import traceback
+        traceback.print_exc()
+        fails.append(f"raised {ex!r}")
+        print("GRID FAILED:", fails)
+        sys.stdout.flush()
+        os._exit(1)
+    state["i"] += 1
+    return 0.15 if state["i"] < len(steps) else None
+
+
+bpy.app.timers.register(run, first_interval=2.0)

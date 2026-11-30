@@ -106,7 +106,7 @@ def drag(x, y, size=128, h=96):
     g = lambda kind, value, *p: (lambda: ev(kind, value, *spot(*p)))
     return [g("MOUSEMOVE", "NOTHING", x, y), g("LEFTMOUSE", "PRESS", x, y),
             g("MOUSEMOVE", "NOTHING", x + size / 2, y + size / 2), g("MOUSEMOVE", "NOTHING", x + size, y + size),
-            g("LEFTMOUSE", "RELEASE", x + size, y + size),
+            g("LEFTMOUSE", "RELEASE", x + size, y + size), g("LEFTMOUSE", "PRESS", x + size, y + size), g("LEFTMOUSE", "RELEASE", x + size, y + size),
             g("MOUSEMOVE", "NOTHING", x + size / 2, y + size / 2, h),
             g("LEFTMOUSE", "PRESS", x + size / 2, y + size / 2, h),
             g("LEFTMOUSE", "RELEASE", x + size / 2, y + size / 2, h)]
@@ -132,7 +132,7 @@ def carve():
         return lambda: ev(kind, value, *on_block_top(dx, dy, dz))
     return [at_top("MOUSEMOVE", "NOTHING", 0.3, 0.3), at_top("LEFTMOUSE", "PRESS", 0.3, 0.3),
             at_top("MOUSEMOVE", "NOTHING", 0.5, 0.5), at_top("MOUSEMOVE", "NOTHING", 0.7, 0.7),
-            at_top("LEFTMOUSE", "RELEASE", 0.7, 0.7), at_top("MOUSEMOVE", "NOTHING", 0.5, 0.5, -40.0),
+            at_top("LEFTMOUSE", "RELEASE", 0.7, 0.7), at_top("LEFTMOUSE", "PRESS", 0.7, 0.7), at_top("LEFTMOUSE", "RELEASE", 0.7, 0.7), at_top("MOUSEMOVE", "NOTHING", 0.5, 0.5, -40.0),
             at_top("LEFTMOUSE", "PRESS", 0.5, 0.5, -40.0), at_top("LEFTMOUSE", "RELEASE", 0.5, 0.5, -40.0)]
 
 
