@@ -6,13 +6,13 @@ until Esc.
 
 Keys: click = start, move + click = the footprint, move + click = the height. 1-0 or Tab = the shape; C = add / carve;
 F = flip (stairs and ramps climb the other way, a wall's thickness goes to its other side); R = turn a quarter;
-[ ] = grid size; Ctrl = no snapping; right mouse or Backspace = drop the shape being drawn; Esc = leave the tool.
+[ ] = grid size; Shift = off the grid; right mouse or Backspace = drop the shape being drawn; Esc = leave the tool.
 Alt+click a face = draw on that face's grid from then on (its plane, carried on past its edges, lined up with its
 longest edge and one of its corners), whatever is under the mouse; Alt+right click = back to the surface under the
 mouse and the world's grid.
-Alt held while drawing the footprint = its corner goes to what the mouse is on: a corner of another brush (both
+Ctrl held while drawing the footprint (its first corner too) = the corner goes to what the mouse is on: a corner of another brush (both
 ways), an edge (only across the edge: along it the corner still follows the mouse on the grid) or a face (flush
-with it). Alt held while setting the height = the height of what the mouse is on: the nearest corner's of the face under it
+with it). Ctrl held while setting the height = the height of what the mouse is on: the nearest corner's of the face under it
 (the top of a wall when the mouse is near its top edge, a floor's level when it is on the floor).
 The view moves as usual (middle mouse, wheel, numpad)."""
 from __future__ import annotations
@@ -33,7 +33,7 @@ from ..core import blockshapes as bs
 
 GRIDS = (1, 2, 4, 8, 16, 32, 64, 128)
 MAX_HEIGHT = 16384.0          # (game units: half the height of a Source map)
-SNAP_PIXELS = 12.0            # (Alt: how near the mouse a corner or an edge is taken)
+SNAP_PIXELS = 12.0            # (Ctrl: how near the mouse a corner or an edge is taken)
 _draw = {"handler": None, "op": None}
 SHAPE_ITEMS = [(key, name, text) for key, name, text in bs.SHAPES]
 SHAPE_KEYS = [key for key, _n, _t in bs.SHAPES]
@@ -294,7 +294,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
     bl_label = "Draw Shape"
     bl_description = ("Draw a blockout shape made of convex brushes: click a surface, move and click for its footprint, move "
                       "for its height, click. 1-0 / Tab: the shape; C: add or carve; F: flip; R: turn; [ ]: grid; "
-                      "Ctrl: no snapping; Alt+click a face: draw on its grid (Alt+right click: back to normal); "
+                      "Ctrl: snap to the brush under the mouse; Shift: off the grid; Alt+click a face: draw on its grid (Alt+right click: back to normal); "
                       "right mouse: drop the shape; Esc: leave the tool")
     bl_options = {"REGISTER", "UNDO"}
     mode: EnumProperty(name="Mode", default="ADD", items=[
@@ -396,7 +396,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
                 _snap(g.dot(self.v) - self.ov, self.grid, snap) + self.ov)
 
     def _foot_from(self, context, event, snap: bool):
-        """Alt while drawing the footprint: (a, b, the point taken) from what is under the mouse, or None. A corner
+        """Ctrl while drawing the footprint: (a, b, the point taken) from what is under the mouse, or None. A corner
         within SNAP_PIXELS of the mouse gives both; else an edge that near gives the way across it (along it, the
         mouse on the grid); else the face gives the way through it. What a face or edge does not fix stays on the
         grid; a face or edge at a slant to the drawing's directions gives the point on it as it is."""
@@ -460,7 +460,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
         return a, b, point
 
     def _height_from(self, context, event):
-        """Alt while setting the height: (height, the point it is taken from) of what is under the mouse, or None.
+        """Ctrl while setting the height: (height, the point it is taken from) of what is under the mouse, or None.
         The height is the nearest one, to the point under the mouse, among the corners of the face there: near a
         wall's top edge its top, on a floor or a top face that face's level."""
         origin, direction = self._ray(context, event)
@@ -577,17 +577,17 @@ class HL_OT_draw_brush(bpy.types.Operator):
             L, W, _H, _f = d.layout()
             text = f"{what} {L:g} x {W:g}: click" + ("" if self.shape in bs.NO_HEIGHT else ", then set the height") + (
                 "   (corner taken from under the mouse)" if self.level_from is not None
-                else "   Alt: snap to what the mouse is on")
+                else "   Ctrl: snap to what the mouse is on")
         else:
             reach = {"step": "the player walks up it", "jump": "the player jumps onto it",
                      "wall": "too tall to get onto"}[bs.reach(self.h, self.sz)]
             text = f"{what} {d.size_text()}" + (f" ({reach})" if self.mode == "ADD" and self.shape in (
                 "BLOCK", "CYLINDER", "FLOOR") else "") + (
                 ": click to place (height taken from under the mouse)" if self.level_from is not None
-                else ": click to place   Alt: the height of what the mouse is on")
+                else ": click to place   Ctrl: the height of what the mouse is on")
         context.area.header_text_set(
             f"{text}   |   grid {self.grid} [ ]   1-0 / Tab: shape   C: add / carve   F: flip   R: turn   "
-            "Ctrl: no snap   Alt+click: grid from a face   Ctrl+Z: undo   right mouse: drop   Esc: done")
+            "Ctrl: snap to brushes   Shift: off the grid   Alt+click: grid from a face   Ctrl+Z: undo   right mouse: drop   Esc: done")
         context.area.tag_redraw()
 
     def _end(self, context):
@@ -612,7 +612,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
             return {"CANCELLED"}
 
     def _modal(self, context, event):
-        snap = not event.ctrl
+        snap = not event.shift                     # (Shift: off the grid)
         if context.area is None:                       # (its view was closed)
             self._end(context)
             return {"CANCELLED"}
@@ -679,6 +679,9 @@ class HL_OT_draw_brush(bpy.types.Operator):
                 self.p0 = loc
                 self.d0 = self.plane["d0"] if self.plane is not None else (loc * self.upm).dot(self.n)
                 a, b = self._coords(loc, snap)
+                got = self._foot_from(context, event, snap) if event.ctrl else None
+                if got is not None:                    # (Ctrl: the first corner from what the mouse is on, too)
+                    a, b = got[0], got[1]
                 self.marker = (self.u * a + self.v * b + self.n * self.d0) / self.upm
                 if click:
                     self.hit_obj, self.hit_index = obj, index
@@ -687,9 +690,9 @@ class HL_OT_draw_brush(bpy.types.Operator):
                     self.stage = "DRAG"
         elif self.stage == "DRAG":
             p = self._to_plane(context, event)
-            got = self._foot_from(context, event, snap) if event.alt else None
+            got = self._foot_from(context, event, snap) if event.ctrl else None
             self.level_from = None
-            if got is not None:                        # (Alt: its corner goes to what the mouse is on)
+            if got is not None:                        # (Ctrl: its corner goes to what the mouse is on)
                 self.a1, self.b1, self.level_from = got
             elif p is not None:
                 self.a1, self.b1 = self._coords(p, snap)
@@ -711,9 +714,9 @@ class HL_OT_draw_brush(bpy.types.Operator):
             dd = direction.dot(w)
             e = self.n.dot(w)
             den = 1.0 - b * b
-            got = self._height_from(context, event) if event.alt else None
+            got = self._height_from(context, event) if event.ctrl else None
             self.level_from = None
-            if got is not None:                        # (Alt: as high as what the mouse is on)
+            if got is not None:                        # (Ctrl: as high as what the mouse is on)
                 self.h, self.level_from = got
             elif abs(den) > 0.003:                     # (looking nearly straight along it, the mouse says nothing)
                 t = (e - b * dd) / den
@@ -889,7 +892,8 @@ class HL_PT_blockout(bpy.types.Panel):
         col.label(text="1-0 shape, C carve, F flip, R turn, Esc done")
         col.label(text="Alt+click a face: draw on its grid")
         col.label(text="Alt+right click: back to normal")
-        col.label(text="Alt while drawing: snap to what you point at")
+        col.label(text="Ctrl: snap to the brush you point at")
+        col.label(text="Shift: off the grid")
         row = layout.row(align=True)
         row.prop(s, "grid")
         row.prop(s, "keep_drawing", text="", icon="FILE_REFRESH")

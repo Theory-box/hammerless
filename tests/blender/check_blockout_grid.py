@@ -4,7 +4,8 @@
 
 A box turned 30 degrees stands on the ground. Alt+click its top: a block then drawn over empty ground lands at the
 top's height, its sides parallel to the turned box's, its corners on the grid counted from the box's corner.
-Alt+right click: the tool stays on and the next block is on the ground, square to the world. Also: Alt+click its
+Alt+right click: the tool stays on and the next block is on the ground, square to the world. Ctrl while drawing
+snaps the first corner, the footprint and the height to the brush under the mouse; Shift is off the grid. Also: Alt+click its
 sloped side draws on that slope's plane. Prints GRID lines and quits Blender; exit 1 on a failure.
 """
 import math
@@ -198,8 +199,8 @@ def on_box(x, y, z):
     return (bpy.data.objects["Turned"].matrix_world @ (Vector((x, y, z)) / upm())) * upm()
 
 
-def alt_move(x, y, z):
-    return lambda: ev("MOUSEMOVE", "NOTHING", *spot(*on_box(x, y, z)), alt=True)
+def ctrl_move(x, y, z):
+    return lambda: ev("MOUSEMOVE", "NOTHING", *spot(*on_box(x, y, z)), ctrl=True)
 
 
 def height_is(want, what):
@@ -211,7 +212,7 @@ def height_is(want, what):
 
 def after_level():
     o = newest()
-    check(o is not None and op() is not None, "Alt+click places the shape at that height, the tool stays on")
+    check(o is not None and op() is not None, "Ctrl+click places the shape at that height, the tool stays on")
     if o is not None:
         zs = sorted({round(c.z, 2) for c in corners(o)})
         print("GRID      heights:", zs)
@@ -219,19 +220,19 @@ def after_level():
     remember()
 
 
-# ---- Alt while setting the height: as high as what the mouse is on
+# ---- Ctrl while setting the height: as high as what the mouse is on
 steps += [g("MOUSEMOVE", "NOTHING", 0, 0, 96), g("RIGHTMOUSE", "PRESS", 0, 0, 96, alt=True),
           g("RIGHTMOUSE", "RELEASE", 0, 0, 96, alt=True)]
 steps += block(200, 220, 0, h=40)[:9] + [height_is(40, "without Alt the height follows the mouse on the grid")]
-steps += [lambda: ev("LEFT_ALT", "PRESS", *spot(*on_box(0, -32, 88)), alt=True)]      # (Alt goes down and stays)
-steps += [alt_move(0, -32, 88), height_is(96, "Alt near the top edge of the box's side: the box's top"),
-          alt_move(0, -32, 10), height_is(0, "Alt near the bottom of its side: the ground"),
-          alt_move(10, 5, 96), height_is(96, "Alt on its top face: the top"),
-          lambda: ev("LEFTMOUSE", "PRESS", *spot(*on_box(10, 5, 96)), alt=True),
-          lambda: ev("LEFTMOUSE", "RELEASE", *spot(*on_box(10, 5, 96)), alt=True), after_level]
+steps += [lambda: ev("LEFT_CTRL", "PRESS", *spot(*on_box(0, -32, 88)), ctrl=True)]      # (Ctrl goes down and stays)
+steps += [ctrl_move(0, -32, 88), height_is(96, "Ctrl near the top edge of the box's side: the box's top"),
+          ctrl_move(0, -32, 10), height_is(0, "Ctrl near the bottom of its side: the ground"),
+          ctrl_move(10, 5, 96), height_is(96, "Ctrl on its top face: the top"),
+          lambda: ev("LEFTMOUSE", "PRESS", *spot(*on_box(10, 5, 96)), ctrl=True),
+          lambda: ev("LEFTMOUSE", "RELEASE", *spot(*on_box(10, 5, 96)), ctrl=True), after_level]
 
 
-# ---- Alt while drawing the footprint: its corner goes to the corner, edge or face under the mouse
+# ---- Ctrl while drawing the footprint: its corner goes to the corner, edge or face under the mouse
 X0, Y0 = -101.3, 301.7            # (a box off the grid, so a snapped corner can't be mistaken for the grid's)
 
 
@@ -255,22 +256,44 @@ def corner_is(a, b, what):
     return go
 
 
-def alt_at(x, y, z, kind="MOUSEMOVE", value="NOTHING"):
-    return lambda: ev(kind, value, *spot(x, y, z), alt=True)
+def ctrl_at(x, y, z, kind="MOUSEMOVE", value="NOTHING"):
+    return lambda: ev(kind, value, *spot(x, y, z), ctrl=True)
 
 
-steps += [lambda: ev("LEFT_ALT", "RELEASE", 0.5, 0.5), add_square,
+steps += [lambda: ev("LEFT_CTRL", "RELEASE", 0.5, 0.5), add_square,
           g("MOUSEMOVE", "NOTHING", -300, 420, 0), g("LEFTMOUSE", "PRESS", -300, 420, 0),
           g("LEFTMOUSE", "RELEASE", -300, 420, 0), g("MOUSEMOVE", "NOTHING", -250, 386, 0),
           corner_is(-248, 384, "without Alt the footprint's corner follows the mouse on the grid"),
-          alt_at(-250, 386, 0, "LEFT_ALT", "PRESS"),
-          alt_at(X0 + 64, Y0, 96), corner_is(X0 + 64, Y0, "Alt on a corner of another brush: that corner, both ways"),
-          alt_at(-70, Y0, 92), corner_is(-72, Y0, "Alt near an edge: across it the edge, along it the grid"),
-          alt_at(X0 + 64, 330, 48), corner_is(X0 + 64, 328, "Alt on a face: flush with the face, along it the grid"),
-          alt_at(X0 + 64, 330, 48, "LEFTMOUSE", "PRESS"), alt_at(X0 + 64, 330, 48, "LEFTMOUSE", "RELEASE"),
+          ctrl_at(-250, 386, 0, "LEFT_CTRL", "PRESS"),
+          ctrl_at(X0 + 64, Y0, 96), corner_is(X0 + 64, Y0, "Ctrl on a corner of another brush: that corner, both ways"),
+          ctrl_at(-70, Y0, 92), corner_is(-72, Y0, "Ctrl near an edge: across it the edge, along it the grid"),
+          ctrl_at(X0 + 64, 330, 48), corner_is(X0 + 64, 328, "Ctrl on a face: flush with the face, along it the grid"),
+          ctrl_at(X0 + 64, 330, 48, "LEFTMOUSE", "PRESS"), ctrl_at(X0 + 64, 330, 48, "LEFTMOUSE", "RELEASE"),
           lambda: check(op().stage == "HEIGHT" and abs(op().a1 - (X0 + 64)) < 1e-2,
-                        "Alt+click sets the footprint there"),
-          lambda: ev("LEFT_ALT", "RELEASE", 0.5, 0.5),
+                        "Ctrl+click sets the footprint there"),
+          lambda: ev("LEFT_CTRL", "RELEASE", 0.5, 0.5),
+          lambda: ev("RIGHTMOUSE", "PRESS", 0.5, 0.5), lambda: ev("RIGHTMOUSE", "RELEASE", 0.5, 0.5)]
+
+
+# ---- Ctrl at the first click: the shape starts on the corner under the mouse; Shift: off the grid
+def first_corner():
+    o = op()
+    ok = o.stage == "DRAG" and abs(o.a0 - (X0 + 64)) < 1e-2 and abs(o.b0 - Y0) < 1e-2 and abs(o.d0 - 96) < 1e-2
+    check(ok, f"Ctrl+click near a corner starts the shape on that corner ({o.a0:g}, {o.b0:g}, level {o.d0:g})")
+
+
+def off_grid():
+    o = op()
+    off = lambda x: abs(x / 8 - round(x / 8)) > 1e-3
+    check(o.stage == "DRAG" and (off(o.a1) or off(o.b1)), f"Shift: the corner is off the grid ({o.a1:g}, {o.b1:g})")
+
+
+NEAR = (X0 + 60, Y0 + 3, 96)
+steps += [ctrl_at(*NEAR, "LEFT_CTRL", "PRESS"), ctrl_at(*NEAR), ctrl_at(*NEAR, "LEFTMOUSE", "PRESS"),
+          ctrl_at(*NEAR, "LEFTMOUSE", "RELEASE"), first_corner, lambda: ev("LEFT_CTRL", "RELEASE", 0.5, 0.5),
+          lambda: ev("LEFT_SHIFT", "PRESS", *spot(X0 + 31.3, Y0 + 37.9, 96), shift=True),
+          lambda: ev("MOUSEMOVE", "NOTHING", *spot(X0 + 31.3, Y0 + 37.9, 96), shift=True), off_grid,
+          lambda: ev("LEFT_SHIFT", "RELEASE", 0.5, 0.5),
           lambda: ev("RIGHTMOUSE", "PRESS", 0.5, 0.5), lambda: ev("RIGHTMOUSE", "RELEASE", 0.5, 0.5)]
 
 
