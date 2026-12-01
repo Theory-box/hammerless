@@ -10,6 +10,8 @@ F = flip (stairs and ramps climb the other way, a wall's thickness goes to its o
 Alt+click a face = draw on that face's grid from then on (its plane, carried on past its edges, lined up with its
 longest edge and one of its corners), whatever is under the mouse; Alt+right click = back to the surface under the
 mouse and the world's grid.
+Alt held while setting the height = the height of what the mouse is on: the nearest corner's of the face under it
+(the top of a wall when the mouse is near its top edge, a floor's level when it is on the floor).
 The view moves as usual (middle mouse, wheel, numpad)."""
 from __future__ import annotations
 
@@ -390,6 +392,27 @@ class HL_OT_draw_brush(bpy.types.Operator):
         return (_snap(g.dot(self.u) - self.ou, self.grid, snap) + self.ou,
                 _snap(g.dot(self.v) - self.ov, self.grid, snap) + self.ov)
 
+    def _height_from(self, context, event):
+        """Alt while setting the height: (height, the point it is taken from) of what is under the mouse, or None.
+        The height is the nearest one, to the point under the mouse, among the corners of the face there: near a
+        wall's top edge its top, on a floor or a top face that face's level."""
+        origin, direction = self._ray(context, event)
+        dg = context.evaluated_depsgraph_get()
+        hit, loc, _normal, index, obj, matrix = context.scene.ray_cast(dg, origin, direction)
+        if not hit:
+            return None
+        at = (loc * self.upm).dot(self.n) - self.d0
+        best = at
+        if obj is not None and obj.type == "MESH":
+            me = obj.evaluated_get(dg).data
+            if 0 <= index < len(me.polygons):
+                levels = [((matrix @ me.vertices[i].co) * self.upm).dot(self.n) - self.d0
+                          for i in me.polygons[index].vertices]
+                best = min(levels, key=lambda x: abs(x - at))
+        best = round(best, 3)
+        best = max(-MAX_HEIGHT, min(MAX_HEIGHT, best))
+        return best, loc + self.n * ((best - at) / self.upm)
+
     def _grid_lines(self) -> list:
         """The picked grid round the mouse (Blender units, point pairs): shown while a face's grid is on."""
         if self.plane is None or self.marker is None or self.stage != "HOVER":
@@ -473,6 +496,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
         self.h = 0.0
         self.hit_obj, self.hit_index = None, -1
         self.marker = None
+        self.level_from = None
 
     def _status(self, context):
         if context.area is None:
@@ -489,7 +513,9 @@ class HL_OT_draw_brush(bpy.types.Operator):
             reach = {"step": "the player walks up it", "jump": "the player jumps onto it",
                      "wall": "too tall to get onto"}[bs.reach(self.h, self.sz)]
             text = f"{what} {d.size_text()}" + (f" ({reach})" if self.mode == "ADD" and self.shape in (
-                "BLOCK", "CYLINDER", "FLOOR") else "") + ": click to place"
+                "BLOCK", "CYLINDER", "FLOOR") else "") + (
+                ": click to place (height taken from under the mouse)" if self.level_from is not None
+                else ": click to place   Alt: the height of what the mouse is on")
         context.area.header_text_set(
             f"{text}   |   grid {self.grid} [ ]   1-0 / Tab: shape   C: add / carve   F: flip   R: turn   "
             "Ctrl: no snap   Alt+click: grid from a face   Ctrl+Z: undo   right mouse: drop   Esc: done")
@@ -612,7 +638,11 @@ class HL_OT_draw_brush(bpy.types.Operator):
             dd = direction.dot(w)
             e = self.n.dot(w)
             den = 1.0 - b * b
-            if abs(den) > 0.003:                       # (looking nearly straight along it, the mouse says nothing)
+            got = self._height_from(context, event) if event.alt else None
+            self.level_from = None
+            if got is not None:                        # (Alt: as high as what the mouse is on)
+                self.h, self.level_from = got
+            elif abs(den) > 0.003:                     # (looking nearly straight along it, the mouse says nothing)
                 t = (e - b * dd) / den
                 self.h = max(-MAX_HEIGHT, min(MAX_HEIGHT, _snap(t * self.upm, self.grid, snap)))
             if click and self.h != 0.0:
@@ -750,6 +780,13 @@ def _draw_overlay():
             shader.bind()
             shader.uniform_float("color", colour)
             batch_for_shader(shader, "LINES", {"pos": pts}).draw(shader)
+        if op.stage == "HEIGHT" and op.level_from is not None:      # (where the height is taken from)
+            m, r = op.level_from, 6.0 / op.upm
+            mark = [tuple(m + op.u * r), tuple(m - op.u * r), tuple(m + op.v * r), tuple(m - op.v * r),
+                    tuple(m + op.n * r), tuple(m - op.n * r)]
+            shader.bind()
+            shader.uniform_float("color", (1.0, 0.85, 0.2, 1.0))
+            batch_for_shader(shader, "LINES", {"pos": mark}).draw(shader)
         gpu.state.line_width_set(1.0)
     except Exception:            # (never an error out of the viewport's drawing)
         pass
@@ -779,6 +816,7 @@ class HL_PT_blockout(bpy.types.Panel):
         col.label(text="1-0 shape, C carve, F flip, R turn, Esc done")
         col.label(text="Alt+click a face: draw on its grid")
         col.label(text="Alt+right click: back to normal")
+        col.label(text="Alt at the height: as high as what you point at")
         row = layout.row(align=True)
         row.prop(s, "grid")
         row.prop(s, "keep_drawing", text="", icon="FILE_REFRESH")

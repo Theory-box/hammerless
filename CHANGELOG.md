@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Blockout: Arch is now only the round top of an opening.** It used to be a whole wall with an arched doorway in it. Now it is the curved piece alone, as long and as tall as you draw it, so it goes over a doorway of any size. New setting Arch Crown: solid left above the top of the opening (0 by default).
+- **Blockout: Alt while setting the height takes it from what you point at.** Hold Alt and move the mouse onto another brush: near the top edge of a wall gives that wall's height, on a floor or a top face gives that level. A yellow mark shows where the height is taken from. Click (still holding Alt) to place.
 
 ## 0.20.41 (test release, 2026-11-30)
 

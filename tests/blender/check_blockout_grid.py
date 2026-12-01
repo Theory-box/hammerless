@@ -193,6 +193,44 @@ steps += [lambda: ev("MOUSEMOVE", "NOTHING", *spot(*side_spot())),
           lambda: ev("LEFTMOUSE", "RELEASE", *spot(*side_spot()), alt=True)]
 
 
+def on_box(x, y, z):
+    """A point given in the turned box's own axes (game units), in the world."""
+    return (bpy.data.objects["Turned"].matrix_world @ (Vector((x, y, z)) / upm())) * upm()
+
+
+def alt_move(x, y, z):
+    return lambda: ev("MOUSEMOVE", "NOTHING", *spot(*on_box(x, y, z)), alt=True)
+
+
+def height_is(want, what):
+    def go():
+        o = op()
+        check(o.stage == "HEIGHT" and abs(o.h - want) < 1e-3, f"{what} (height {o.h:g}, want {want:g})")
+    return go
+
+
+def after_level():
+    o = newest()
+    check(o is not None and op() is not None, "Alt+click places the shape at that height, the tool stays on")
+    if o is not None:
+        zs = sorted({round(c.z, 2) for c in corners(o)})
+        print("GRID      heights:", zs)
+        check(zs == [0.0, 96.0], "the new block is exactly as tall as the box it was pointed at")
+    remember()
+
+
+# ---- Alt while setting the height: as high as what the mouse is on
+steps += [g("MOUSEMOVE", "NOTHING", 0, 0, 96), g("RIGHTMOUSE", "PRESS", 0, 0, 96, alt=True),
+          g("RIGHTMOUSE", "RELEASE", 0, 0, 96, alt=True)]
+steps += block(200, 220, 0, h=40)[:9] + [height_is(40, "without Alt the height follows the mouse on the grid")]
+steps += [lambda: ev("LEFT_ALT", "PRESS", *spot(*on_box(0, -32, 88)), alt=True)]      # (Alt goes down and stays)
+steps += [alt_move(0, -32, 88), height_is(96, "Alt near the top edge of the box's side: the box's top"),
+          alt_move(0, -32, 10), height_is(0, "Alt near the bottom of its side: the ground"),
+          alt_move(10, 5, 96), height_is(96, "Alt on its top face: the top"),
+          lambda: ev("LEFTMOUSE", "PRESS", *spot(*on_box(10, 5, 96)), alt=True),
+          lambda: ev("LEFTMOUSE", "RELEASE", *spot(*on_box(10, 5, 96)), alt=True), after_level]
+
+
 def finish():
     check(op() is not None, "the tool is still on at the end")
     print("GRID", "FAILED: " + "; ".join(fails) if fails else "OK")
