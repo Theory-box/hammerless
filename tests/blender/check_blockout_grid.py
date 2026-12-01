@@ -231,6 +231,49 @@ steps += [alt_move(0, -32, 88), height_is(96, "Alt near the top edge of the box'
           lambda: ev("LEFTMOUSE", "RELEASE", *spot(*on_box(10, 5, 96)), alt=True), after_level]
 
 
+# ---- Alt while drawing the footprint: its corner goes to the corner, edge or face under the mouse
+X0, Y0 = -101.3, 301.7            # (a box off the grid, so a snapped corner can't be mistaken for the grid's)
+
+
+def add_square():
+    me = bpy.data.meshes.new("Square")
+    k = 1 / upm()
+    x0, x1, y0, y1, z1 = X0 * k, (X0 + 64) * k, Y0 * k, (Y0 + 64) * k, 96 * k
+    vs = [(x0, y0, 0), (x1, y0, 0), (x1, y1, 0), (x0, y1, 0), (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]
+    me.from_pydata(vs, [], [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)])
+    me.update()
+    bpy.context.scene.collection.objects.link(bpy.data.objects.new("Square", me))
+    bpy.context.view_layer.update()
+    remember()
+
+
+def corner_is(a, b, what):
+    def go():
+        o = op()
+        ok = o.stage == "DRAG" and abs(o.a1 - a) < 1e-2 and abs(o.b1 - b) < 1e-2
+        check(ok, f"{what} (corner {o.a1:g}, {o.b1:g}, want {a:g}, {b:g})")
+    return go
+
+
+def alt_at(x, y, z, kind="MOUSEMOVE", value="NOTHING"):
+    return lambda: ev(kind, value, *spot(x, y, z), alt=True)
+
+
+steps += [lambda: ev("LEFT_ALT", "RELEASE", 0.5, 0.5), add_square,
+          g("MOUSEMOVE", "NOTHING", -300, 420, 0), g("LEFTMOUSE", "PRESS", -300, 420, 0),
+          g("LEFTMOUSE", "RELEASE", -300, 420, 0), g("MOUSEMOVE", "NOTHING", -250, 386, 0),
+          corner_is(-248, 384, "without Alt the footprint's corner follows the mouse on the grid"),
+          alt_at(-250, 386, 0, "LEFT_ALT", "PRESS"),
+          alt_at(X0 + 64, Y0, 96), corner_is(X0 + 64, Y0, "Alt on a corner of another brush: that corner, both ways"),
+          alt_at(-70, Y0, 92), corner_is(-72, Y0, "Alt near an edge: across it the edge, along it the grid"),
+          alt_at(X0 + 64, 330, 48), corner_is(X0 + 64, 328, "Alt on a face: flush with the face, along it the grid"),
+          alt_at(X0 + 64, 330, 48, "LEFTMOUSE", "PRESS"), alt_at(X0 + 64, 330, 48, "LEFTMOUSE", "RELEASE"),
+          lambda: check(op().stage == "HEIGHT" and abs(op().a1 - (X0 + 64)) < 1e-2,
+                        "Alt+click sets the footprint there"),
+          lambda: ev("LEFT_ALT", "RELEASE", 0.5, 0.5),
+          lambda: ev("RIGHTMOUSE", "PRESS", 0.5, 0.5), lambda: ev("RIGHTMOUSE", "RELEASE", 0.5, 0.5)]
+
+
 def finish():
     check(op() is not None, "the tool is still on at the end")
     print("GRID", "FAILED: " + "; ".join(fails) if fails else "OK")

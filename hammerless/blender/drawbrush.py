@@ -10,7 +10,9 @@ F = flip (stairs and ramps climb the other way, a wall's thickness goes to its o
 Alt+click a face = draw on that face's grid from then on (its plane, carried on past its edges, lined up with its
 longest edge and one of its corners), whatever is under the mouse; Alt+right click = back to the surface under the
 mouse and the world's grid.
-Alt held while setting the height = the height of what the mouse is on: the nearest corner's of the face under it
+Alt held while drawing the footprint = its corner goes to what the mouse is on: a corner of another brush (both
+ways), an edge (only across the edge: along it the corner still follows the mouse on the grid) or a face (flush
+with it). Alt held while setting the height = the height of what the mouse is on: the nearest corner's of the face under it
 (the top of a wall when the mouse is near its top edge, a floor's level when it is on the floor).
 The view moves as usual (middle mouse, wheel, numpad)."""
 from __future__ import annotations
@@ -31,6 +33,7 @@ from ..core import blockshapes as bs
 
 GRIDS = (1, 2, 4, 8, 16, 32, 64, 128)
 MAX_HEIGHT = 16384.0          # (game units: half the height of a Source map)
+SNAP_PIXELS = 12.0            # (Alt: how near the mouse a corner or an edge is taken)
 _draw = {"handler": None, "op": None}
 SHAPE_ITEMS = [(key, name, text) for key, name, text in bs.SHAPES]
 SHAPE_KEYS = [key for key, _n, _t in bs.SHAPES]
@@ -392,6 +395,70 @@ class HL_OT_draw_brush(bpy.types.Operator):
         return (_snap(g.dot(self.u) - self.ou, self.grid, snap) + self.ou,
                 _snap(g.dot(self.v) - self.ov, self.grid, snap) + self.ov)
 
+    def _foot_from(self, context, event, snap: bool):
+        """Alt while drawing the footprint: (a, b, the point taken) from what is under the mouse, or None. A corner
+        within SNAP_PIXELS of the mouse gives both; else an edge that near gives the way across it (along it, the
+        mouse on the grid); else the face gives the way through it. What a face or edge does not fix stays on the
+        grid; a face or edge at a slant to the drawing's directions gives the point on it as it is."""
+        origin, direction = self._ray(context, event)
+        dg = context.evaluated_depsgraph_get()
+        hit, loc, normal, index, obj, matrix = context.scene.ray_cast(dg, origin, direction)
+        if not hit:
+            return None
+        point, free_u, free_v = Vector(loc), True, True
+        mouse = Vector(self._mouse(event))
+
+        def pixels(q) -> float:
+            at = view3d_utils.location_3d_to_region_2d(self.region, self.rv3d, q)
+            return (at - mouse).length if at is not None else 1e9
+
+        def across(d: Vector) -> None:
+            """What a direction lying in the thing fixes: nothing along it, everything across it."""
+            nonlocal free_u, free_v
+            cu, cv = abs(d.dot(self.u)), abs(d.dot(self.v))
+            if cu > 1e-4 and cv > 1e-4:
+                free_u = free_v = False                # (at a slant: the point as it is)
+            else:
+                free_u, free_v = cu > 1e-4, cv > 1e-4
+
+        pts = []
+        if obj is not None and obj.type == "MESH":
+            me = obj.evaluated_get(dg).data
+            if 0 <= index < len(me.polygons):
+                pts = [matrix @ me.vertices[i].co for i in me.polygons[index].vertices]
+        corner = min(pts, key=pixels) if pts else None
+        if corner is not None and pixels(corner) <= SNAP_PIXELS:
+            point, free_u, free_v = corner, False, False
+        else:
+            edge = None
+            for i, a in enumerate(pts):
+                e = pts[(i + 1) % len(pts)] - a
+                if e.length_squared < 1e-12:
+                    continue
+                q = a + e * max(0.0, min(1.0, (point - a).dot(e) / e.length_squared))
+                d = pixels(q)
+                if d <= SNAP_PIXELS and (edge is None or d < edge[0]):
+                    edge = (d, q, e.normalized())
+            if edge is not None:
+                point = edge[1]
+                across(edge[2])
+            else:                                      # (the face: the two directions lying in it)
+                m = Vector(normal)
+                cu, cv = abs(m.dot(self.u)), abs(m.dot(self.v))
+                if cu > 0.9999:
+                    free_u = False
+                elif cv > 0.9999:
+                    free_v = False
+                elif cu > 1e-4 or cv > 1e-4:
+                    free_u = free_v = False
+        g = point * self.upm
+        a, b = round(g.dot(self.u), 4), round(g.dot(self.v), 4)
+        if free_u:
+            a = _snap(a - self.ou, self.grid, snap) + self.ou
+        if free_v:
+            b = _snap(b - self.ov, self.grid, snap) + self.ov
+        return a, b, point
+
     def _height_from(self, context, event):
         """Alt while setting the height: (height, the point it is taken from) of what is under the mouse, or None.
         The height is the nearest one, to the point under the mouse, among the corners of the face there: near a
@@ -508,7 +575,9 @@ class HL_OT_draw_brush(bpy.types.Operator):
                                                          if self.plane is not None else "a surface")
         elif self.stage == "DRAG":
             L, W, _H, _f = d.layout()
-            text = f"{what} {L:g} x {W:g}: click" + ("" if self.shape in bs.NO_HEIGHT else ", then set the height")
+            text = f"{what} {L:g} x {W:g}: click" + ("" if self.shape in bs.NO_HEIGHT else ", then set the height") + (
+                "   (corner taken from under the mouse)" if self.level_from is not None
+                else "   Alt: snap to what the mouse is on")
         else:
             reach = {"step": "the player walks up it", "jump": "the player jumps onto it",
                      "wall": "too tall to get onto"}[bs.reach(self.h, self.sz)]
@@ -618,7 +687,11 @@ class HL_OT_draw_brush(bpy.types.Operator):
                     self.stage = "DRAG"
         elif self.stage == "DRAG":
             p = self._to_plane(context, event)
-            if p is not None:
+            got = self._foot_from(context, event, snap) if event.alt else None
+            self.level_from = None
+            if got is not None:                        # (Alt: its corner goes to what the mouse is on)
+                self.a1, self.b1, self.level_from = got
+            elif p is not None:
                 self.a1, self.b1 = self._coords(p, snap)
             if click:                                  # (the second click: the footprint is set)
                 if not self._drawn().ready():
@@ -780,7 +853,7 @@ def _draw_overlay():
             shader.bind()
             shader.uniform_float("color", colour)
             batch_for_shader(shader, "LINES", {"pos": pts}).draw(shader)
-        if op.stage == "HEIGHT" and op.level_from is not None:      # (where the height is taken from)
+        if op.stage != "HOVER" and op.level_from is not None:       # (where the corner or height is taken from)
             m, r = op.level_from, 6.0 / op.upm
             mark = [tuple(m + op.u * r), tuple(m - op.u * r), tuple(m + op.v * r), tuple(m - op.v * r),
                     tuple(m + op.n * r), tuple(m - op.n * r)]
@@ -816,7 +889,7 @@ class HL_PT_blockout(bpy.types.Panel):
         col.label(text="1-0 shape, C carve, F flip, R turn, Esc done")
         col.label(text="Alt+click a face: draw on its grid")
         col.label(text="Alt+right click: back to normal")
-        col.label(text="Alt at the height: as high as what you point at")
+        col.label(text="Alt while drawing: snap to what you point at")
         row = layout.row(align=True)
         row.prop(s, "grid")
         row.prop(s, "keep_drawing", text="", icon="FILE_REFRESH")
