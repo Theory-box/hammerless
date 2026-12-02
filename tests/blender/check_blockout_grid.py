@@ -243,7 +243,9 @@ def add_square():
     vs = [(x0, y0, 0), (x1, y0, 0), (x1, y1, 0), (x0, y1, 0), (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]
     me.from_pydata(vs, [], [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)])
     me.update()
-    bpy.context.scene.collection.objects.link(bpy.data.objects.new("Square", me))
+    square = bpy.data.objects.new("Square", me)
+    square["hl_blockout"] = 1                      # (a blockout object: it can be carved, and gets the grid)
+    bpy.context.scene.collection.objects.link(square)
     bpy.context.view_layer.update()
     remember()
 
@@ -376,6 +378,95 @@ steps += [g("MOUSEMOVE", "NOTHING", RX + 32, RY + 32, 30),
           lambda: check(op().guide is None and abs(op().h - 72) < 1e-3, f"Snap to Heights off: the grid only ({op().h:g})"),
           lambda: setattr(bpy.context.scene.hl_blockout, "snap_guides", True),
           lambda: ev("RIGHTMOUSE", "PRESS", 0.5, 0.5), lambda: ev("RIGHTMOUSE", "RELEASE", 0.5, 0.5)]
+
+
+# ---- the grid on blockout objects (O), and only blockout objects are carved
+from hammerless.blender import blockgrid
+PNG2 = PNG.replace(".png", "_grid.png") if PNG else ""
+
+
+def grid_on():
+    st = blockgrid._state
+    check(bpy.context.scene.hl_blockout.show_grid, "O turns the grid on")
+    marked = [o.name for o in bpy.data.objects if blockgrid.is_blockout(o)]
+    print("GRID      blockout objects:", marked, "triangles drawn:", st["triangles"])
+    check("Turned" not in marked and "Square" in marked and len(marked) >= 4,
+          "the shapes the tool drew are blockout objects, a mesh made elsewhere is not")
+    check(st["batch"] is not None and st["triangles"] >= 12 * 4, "their faces are in the grid's batch")
+
+
+def face_numbers():
+    labels, by_mouse = op()._face_labels()
+    print("GRID      by the mouse:", repr(by_mouse), "numbers:", [t for _p, t, _c in labels][:8])
+    check(op().face_box is not None and "up" in by_mouse and "across" in by_mouse,
+          "on a wall of a blockout object the mouse's place is written from the face's bottom left")
+    view()[1].tag_redraw()
+
+
+def grid_shot():
+    check(blockgrid._state["error"] is None and drawbrush._draw["error"] is None,
+          f"the grid draws with no error ({blockgrid._state['error']}, {drawbrush._draw['error']})")
+    if PNG2:
+        win, area, region = view()
+        with bpy.context.temp_override(window=win, area=area, region=region):
+            bpy.ops.screen.screenshot(filepath=PNG2)
+
+
+def turned_whole():
+    n = len(bpy.data.objects["Turned"].data.vertices)
+    check(n == 8, f"a mesh that is not a blockout object is not carved ({n} corners)")
+
+
+WALL = (X0 + 64, Y0 + 40, 50)          # (on the square's side that faces the view)
+TOP = (0, 0, 96)                       # (the turned box's top: not a blockout object)
+steps += [g("MOUSEMOVE", "NOTHING", *WALL), g("O", "PRESS", *WALL), g("O", "RELEASE", *WALL),
+          g("MOUSEMOVE", "NOTHING", *WALL), grid_on, face_numbers, lambda: None, grid_shot,
+          lambda: ev("C", "PRESS", *spot(*TOP)), lambda: ev("C", "RELEASE", *spot(*TOP)),
+          g("MOUSEMOVE", "NOTHING", -16, -8, 96), g("LEFTMOUSE", "PRESS", -16, -8, 96),
+          g("LEFTMOUSE", "RELEASE", -16, -8, 96), g("MOUSEMOVE", "NOTHING", 16, 8, 96),
+          g("LEFTMOUSE", "PRESS", 16, 8, 96), g("LEFTMOUSE", "RELEASE", 16, 8, 96),
+          g("MOUSEMOVE", "NOTHING", 0, 0, 64), g("LEFTMOUSE", "PRESS", 0, 0, 64),
+          g("LEFTMOUSE", "RELEASE", 0, 0, 64), turned_whole,
+          lambda: ev("C", "PRESS", 0.5, 0.5), lambda: ev("C", "RELEASE", 0.5, 0.5)]
+
+
+# ---- a turned blockout: the grid runs along its own sides from its corner, and the tool draws on that grid
+def on_turned(x, y, z):
+    return tuple((bpy.data.objects["Turned"].matrix_world @ (Vector((x, y, z)) / upm())) * upm())
+
+
+def mark_turned():
+    blockgrid.mark(bpy.data.objects["Turned"])
+    ev("MOUSEMOVE", "NOTHING", *spot(*on_turned(-30, -10, 96)))
+
+
+def turned_grid():
+    o = op()
+    m = bpy.data.objects["Turned"].matrix_world.to_3x3()
+    long_way, corner = (m @ Vector((1, 0, 0))).normalized(), Vector(on_turned(-64, -32, 96))
+    print("GRID      on the turned block: u", tuple(round(c, 3) for c in o.u), "start", round(o.ou, 2), round(o.ov, 2))
+    check(abs(abs(o.u.dot(long_way)) - 1) < 1e-4 or abs(abs(o.v.dot(long_way)) - 1) < 1e-4,
+          "on a turned blockout the tool draws along the block's own edges")
+    da, db = (corner.dot(o.u) - o.ou) / o.grid, (corner.dot(o.v) - o.ov) / o.grid
+    check(abs(da - round(da)) < 1e-3 and abs(db - round(db)) < 1e-3, f"its grid starts at the block's corner ({da:g}, {db:g})")
+    got = Vector(o.marker) * upm()
+    a, b = (got.dot(o.u) - o.ou) / o.grid, (got.dot(o.v) - o.ov) / o.grid
+    check(abs(a - round(a)) < 1e-3 and abs(b - round(b)) < 1e-3, f"the mouse snaps to that grid ({a:g}, {b:g})")
+    sq = blockgrid.frame_of(bpy.data.objects["Square"], 0)
+    check(sq is None, "a blockout square to the world keeps the world's grid")
+    view()[1].tag_redraw()
+
+
+def turned_shot():
+    check(blockgrid._state["error"] is None, f"the grid draws with no error ({blockgrid._state['error']})")
+    if PNG2:
+        win, area, region = view()
+        with bpy.context.temp_override(window=win, area=area, region=region):
+            bpy.ops.screen.screenshot(filepath=PNG2.replace("_grid", "_turned"))
+
+
+steps += [mark_turned, g("MOUSEMOVE", "NOTHING", *on_turned(-30, -10, 96)) if False else (lambda: ev("MOUSEMOVE", "NOTHING", *spot(*on_turned(-29, -11, 96)))),
+          turned_grid, lambda: None, turned_shot]
 
 
 def finish():

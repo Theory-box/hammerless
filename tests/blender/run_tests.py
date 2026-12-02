@@ -1075,6 +1075,7 @@ def test_draw_brush_results():
     reset_scene()
     wall = add_box("Wall", (6, 0.3, 3), (0, 6, 1.5))
     wall.data.materials.append(bpy.data.materials.new("plaster"))
+    wall["hl_blockout"] = 1                                     # (only blockout objects are carved)
     upm = bpy.context.scene.hammerless.units_per_meter
 
     def drawn(shape, n_world, d0, a0, a1, b0, b1, h, **kw):

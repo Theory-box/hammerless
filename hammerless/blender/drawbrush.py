@@ -15,7 +15,10 @@ ways), an edge (only across the edge: along it the corner still follows the mous
 with it). While the height is set a ruler stands on the shape's nearest corner (a tick per grid step, numbered every
 fourth) and the footprint's sizes are written on its edges; a height near one the game cares about (a step the
 player walks up, a window's sill and top, the crouched and standing player, a jump, a door: the Sizes and Player
-settings) is taken exactly, a blue line shows it and its name appears by the mouse. Ctrl held while setting the height = the height of what the mouse is on: the nearest corner's of the face under it
+settings) is taken exactly, a blue line shows it and its name appears by the mouse. O = the grid on the blockout objects, on or off (blockgrid.py: an
+overlay like a grid texture, on the objects this tool made or that were marked as blockout; on the face under the
+mouse, numbers count from its bottom left corner, and the mouse's own place is written by it). Only blockout
+objects are carved. Ctrl held while setting the height = the height of what the mouse is on: the nearest corner's of the face under it
 (the top of a wall when the mouse is near its top edge, a floor's level when it is on the floor).
 The view moves as usual (middle mouse, wheel, numpad)."""
 from __future__ import annotations
@@ -34,6 +37,7 @@ from mathutils import Vector
 from mathutils.geometry import intersect_line_plane
 
 from ..core import blockshapes as bs
+from . import blockgrid
 
 GRIDS = (1, 2, 4, 8, 16, 32, 64, 128)
 MAX_HEIGHT = 16384.0          # (game units: half the height of a Source map)
@@ -109,6 +113,10 @@ class HL_BlockoutSettings(bpy.types.PropertyGroup):
     show_ruler: BoolProperty(name="Ruler", default=True,
                              description="While drawing, show the footprint's sizes on its edges and a ruler up "
                                          "the shape's nearest corner")
+    show_grid: BoolProperty(name="Grid on Blockouts", default=False,
+                            description="While the tool is on, show its grid on every blockout object, like a grid "
+                                        "texture (O while drawing). A faint line per grid step, a strong one every "
+                                        "64 units; on the face under the mouse, numbers count from its bottom left")
     snap_guides: BoolProperty(name="Snap to Heights", default=True,
                               description="While setting a height, stop on the heights the game cares about (step, "
                                           "window sill and top, crouch, jump, player, door: the Sizes and Player "
@@ -235,6 +243,7 @@ def add_shape(context, drawn: Drawn, material=None):
         me.materials.append(material)
     me.update()
     obj = bpy.data.objects.new(name, me)
+    blockgrid.mark(obj)
     context.collection.objects.link(obj)
     _outward(me)
     for o in context.selected_objects:
@@ -245,8 +254,10 @@ def add_shape(context, drawn: Drawn, material=None):
 
 
 def carve_shape(context, drawn: Drawn, material=None) -> int:
-    """The drawn shape cut out of every brush it touches: each brush becomes the convex pieces round it. Returns
-    how many brush objects were cut."""
+    """The drawn shape cut out of every blockout brush it touches: each becomes the convex pieces round it.
+    Returns how many objects were cut. Brushes that are not blockout objects are left alone; the ones the shape
+    reaches are named in carve_shape.skipped."""
+    carve_shape.skipped = []
     from ..core import csg
     from .brushtools import CUTTER_TAG, _Side, read_brushes, write_brushes
     from .extract import effective_role
@@ -268,6 +279,9 @@ def carve_shape(context, drawn: Drawn, material=None) -> int:
             continue
         bb = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
         if any(min(v[i] for v in bb) > hi[i] or max(v[i] for v in bb) < lo[i] for i in range(3)):
+            continue
+        if not blockgrid.is_blockout(obj):         # (not made for this: a model, a sculpt, another tool's brush)
+            carve_shape.skipped.append(obj.name)
             continue
         recs = {CUTTER_TAG: _Side(material, None, False)}
         parts, recs = read_brushes(obj, drawn.upm, 0, recs)
@@ -492,6 +506,48 @@ class HL_OT_draw_brush(bpy.types.Operator):
         best = max(-MAX_HEIGHT, min(MAX_HEIGHT, best))
         return best, loc + self.n * ((best - at) / self.upm)
 
+    def _face_box(self, obj, index):
+        """(a0, a1, b0, b1) of a blockout object's side, the one the face is part of, along u and v (game units),
+        or None."""
+        if self.plane is not None or not blockgrid.is_blockout(obj) or index < 0:
+            return None
+        me = obj.data
+        if index >= len(me.polygons):
+            return None
+        # (every corner of the object in the face's plane: a wall cut into pieces is still measured as one wall)
+        pts = [(obj.matrix_world @ v.co) * self.upm for v in me.vertices]
+        pts = [q for q in pts if abs(q.dot(self.n) - self.d0) < 0.05]
+        if len(pts) < 3:
+            return None
+        aa, bb = [q.dot(self.u) for q in pts], [q.dot(self.v) for q in pts]
+        return min(aa), max(aa), min(bb), max(bb)
+
+    def _face_labels(self) -> tuple:
+        """([(point, text, colour)], the text by the mouse) for the face under the mouse while the grid is on: the
+        strong lines numbered from the face's bottom left corner, and where the mouse is from that corner."""
+        if self.stage != "HOVER" or self.face_box is None or self.marker is None or self.settings is None \
+                or not self.settings.show_grid:
+            return [], ""
+        a0, a1, b0, b1 = self.face_box
+        major = blockgrid.major_for(float(self.grid))
+        base, pale, labels = self.n * self.d0, (0.75, 0.9, 1.0, 1.0), []
+
+        def at(a, b):
+            return (self.u * a + self.v * b + base) / self.upm
+
+        k = math.ceil((a0 - self.ou + 1e-6) / major)
+        while k * major + self.ou < a1 - 1e-6 and len(labels) < 30:
+            labels.append((at(k * major + self.ou, b0 + 5.0), f"{round(k * major + self.ou - a0, 2):g}", pale))
+            k += 1
+        k, start = math.ceil((b0 - self.ov + 1e-6) / major), len(labels)
+        while k * major + self.ov < b1 - 1e-6 and len(labels) - start < 30:
+            labels.append((at(a0 + 7.0, k * major + self.ov), f"{round(k * major + self.ov - b0, 2):g}", pale))
+            k += 1
+        g = self.marker * self.upm
+        da, db = round(g.dot(self.u) - a0, 3), round(g.dot(self.v) - b0, 3)
+        text = f"{da:g} across, {db:g} up" if abs(self.n.z) < 0.5 else f"{da:g}, {db:g}"
+        return labels, text
+
     def _guides(self) -> list:
         """The named heights [(name, height)], from the Sizes and Player settings."""
         z = self.sz
@@ -663,6 +719,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
             _draw["handler"] = bpy.types.SpaceView3D.draw_handler_add(_draw_overlay, (), "WINDOW", "POST_VIEW")
         if _draw["text"] is None:
             _draw["text"] = bpy.types.SpaceView3D.draw_handler_add(_draw_text, (), "WINDOW", "POST_PIXEL")
+        blockgrid.watch(True)
         context.window_manager.modal_handler_add(self)
         self._status(context)
         return {"RUNNING_MODAL"}
@@ -676,6 +733,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
         self.marker = None
         self.level_from = None
         self.guide = None
+        self.face_box = None
 
     def _status(self, context):
         if context.area is None:
@@ -699,7 +757,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
                 else ": click to place   Ctrl: the height of what the mouse is on")
         context.area.header_text_set(
             f"{text}   |   grid {self.grid} [ ]   1-0 / Tab: shape   C: add / carve   F: flip   R: turn   "
-            "Ctrl at a block's first click: carve, after it: snap to brushes   Shift: off the grid   Alt+click: grid from a face   Ctrl+Z: undo   right mouse: drop   Esc: done")
+            "O: grid on blockouts   Ctrl at a block's first click: carve, after it: snap to brushes   Shift: off the grid   Alt+click: grid from a face   Ctrl+Z: undo   right mouse: drop   Esc: done")
         context.area.tag_redraw()
 
     def _end(self, context):
@@ -708,6 +766,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
             if _draw[key] is not None:
                 bpy.types.SpaceView3D.draw_handler_remove(_draw[key], "WINDOW")
                 _draw[key] = None
+        blockgrid.watch(False)
         if context.area is not None:
             context.area.header_text_set(None)
             context.area.tag_redraw()
@@ -775,17 +834,23 @@ class HL_OT_draw_brush(bpy.types.Operator):
                 self.sticky = self.mode = "CARVE" if now == "ADD" else "ADD"
                 if self.stage == "HEIGHT":
                     self.h = -self.h
+            elif event.type == "O" and self.settings is not None:
+                self.settings.show_grid = not self.settings.show_grid
+                blockgrid.touch()
             elif event.type == "F":
                 self.flip = not self.flip
             elif event.type == "R":
                 self.turn = not self.turn
         self.sz = sizes(context.scene)                 # (a size changed in the panel shows at once)
+        if self.settings is not None and self.settings.show_grid and blockgrid.dirty():
+            blockgrid.rebuild(context)                 # (the grid follows what was drawn, carved, moved, undone)
         if self.stage == "HOVER":
             # (Ctrl held when a block is started: that block is carved, whatever C says; let go afterwards.
             # Blocks only: the other shapes are carved with C)
             self.mode = "CARVE" if self.sticky == "CARVE" or (event.ctrl and self.shape == "BLOCK") else "ADD"
             got = self._hover(context, event)
             self.marker = None
+            self.face_box = None
             if got is not None:
                 loc, normal, obj, index = got
                 if self.plane is not None:
@@ -794,6 +859,10 @@ class HL_OT_draw_brush(bpy.types.Operator):
                 else:
                     self.n, self.u, self.v = frame_for(normal)
                     self.ou = self.ov = 0.0
+                    own = blockgrid.frame_of(obj, index)
+                    if own is not None:                # (a turned blockout: its side's own grid, the one shown)
+                        self.n, self.u, self.v = Vector(own[0]), Vector(own[1]), Vector(own[2])
+                        self.ou, self.ov = own[3] * self.upm, own[4] * self.upm
                 self.p0 = loc
                 self.d0 = self.plane["d0"] if self.plane is not None else (loc * self.upm).dot(self.n)
                 a, b = self._coords(loc, snap)
@@ -801,6 +870,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
                 if got is not None:                    # (Ctrl: the first corner from what the mouse is on, too)
                     a, b = got[0], got[1]
                 self.marker = (self.u * a + self.v * b + self.n * self.d0) / self.upm
+                self.face_box = self._face_box(obj, index)
                 if click:
                     self.hit_obj, self.hit_index = obj, index
                     self.a0, self.b0 = a, b
@@ -895,8 +965,11 @@ class HL_OT_draw_brush(bpy.types.Operator):
         else:
             n = carve_shape(context, drawn, mat)
             self.made += bool(n)
+            skipped = carve_shape.skipped
             self.report({"INFO"} if n else {"WARNING"},
-                        f"Carved {n} brush object{'s' if n != 1 else ''}" if n else "The shape touches no brush")
+                        f"Carved {n} brush object{'s' if n != 1 else ''}" if n else
+                        (f"{skipped[0]} is not a blockout object, so it was not cut (Mark as Blockout in the "
+                         "Blockout panel makes it one)" if skipped else "The shape touches no blockout object"))
         if not (self.settings.keep_drawing if self.settings is not None else self.keep):
             self._end(context)
             return {"FINISHED"}
@@ -942,6 +1015,29 @@ class HL_OT_blockout_player(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class HL_OT_blockout_mark(bpy.types.Operator):
+    bl_idname = "hammerless.blockout_mark"
+    bl_label = "Mark as Blockout"
+    bl_description = ("Make the selected mesh objects blockout objects (or stop them being so): the blockout tool "
+                      "carves only those, and shows its grid only on those. Shapes the tool draws are marked already")
+    bl_options = {"REGISTER", "UNDO"}
+    on: BoolProperty(name="Blockout", default=True)
+
+    @classmethod
+    def poll(cls, context):
+        return any(o.type == "MESH" for o in context.selected_objects)
+
+    def execute(self, context):
+        done = 0
+        for o in context.selected_objects:
+            if o.type == "MESH" and blockgrid.is_blockout(o) != self.on:
+                blockgrid.mark(o, self.on)
+                done += 1
+        self.report({"INFO"}, f"{done} object{'s' if done != 1 else ''} "
+                              f"{'marked as blockout' if self.on else 'no longer blockout'}")
+        return {"FINISHED"}
+
+
 def _outward(me) -> None:
     """Faces facing out (a piece's winding depends on which way it was drawn)."""
     import bmesh
@@ -958,6 +1054,8 @@ def _draw_overlay():
     if op is None:
         return
     try:
+        if op.settings is not None and op.settings.show_grid:
+            blockgrid.draw(op.upm, op.grid)
         shader = gpu.shader.from_builtin("UNIFORM_COLOR")
         colour = (1.0, 0.35, 0.25, 1.0) if op.mode == "CARVE" else (0.3, 1.0, 0.45, 1.0)
         gpu.state.line_width_set(2.0)
@@ -1016,7 +1114,12 @@ def _draw_text():
         blf.enable(0, blf.SHADOW)
         blf.shadow(0, 3, 0.0, 0.0, 0.0, 0.9)
         blf.shadow_offset(0, 1, -1)
-        for point, text, rgba in op._overlay(rv3d)["labels"]:
+        face_labels, by_mouse = op._face_labels() if region == op.region else ([], "")
+        if by_mouse:
+            blf.position(0, op.mouse_px[0] - region.x + 18 * scale, op.mouse_px[1] - region.y + 14 * scale, 0)
+            blf.color(0, 0.75, 0.9, 1.0, 1.0)
+            blf.draw(0, by_mouse)
+        for point, text, rgba in op._overlay(rv3d)["labels"] + face_labels:
             xy = view3d_utils.location_3d_to_region_2d(region, rv3d, point)
             if xy is None:
                 continue
@@ -1068,6 +1171,10 @@ class HL_PT_blockout(bpy.types.Panel):
         row = layout.row(align=True)
         row.prop(s, "show_ruler", toggle=True)
         row.prop(s, "snap_guides", toggle=True)
+        layout.prop(s, "show_grid", toggle=True, text="Grid on Blockouts (O)", icon="MESH_GRID")
+        row = layout.row(align=True)
+        row.operator("hammerless.blockout_mark", text="Mark as Blockout").on = True
+        row.operator("hammerless.blockout_mark", text="Unmark").on = False
         row = layout.row(align=True)
         row.operator("hammerless.blockout_player", text="Player", icon="USER").crouched = False
         row.operator("hammerless.blockout_player", text="Crouched").crouched = True
@@ -1120,7 +1227,7 @@ class HL_PT_blockout_player(bpy.types.Panel):
         self.layout.label(text="Defaults: Left 4 Dead 2's survivor", icon="INFO")
 
 
-CLASSES = (HL_BlockoutSettings, HL_OT_draw_brush, HL_OT_blockout_player, HL_PT_blockout, HL_PT_blockout_sizes,
+CLASSES = (HL_BlockoutSettings, HL_OT_draw_brush, HL_OT_blockout_player, HL_OT_blockout_mark, HL_PT_blockout, HL_PT_blockout_sizes,
            HL_PT_blockout_player)
 
 
