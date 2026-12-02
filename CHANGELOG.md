@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Blockout: shapes are drawn as a line, then a width, then a height.** Click where the shape starts, click where its length ends (anywhere on the grid, so the line can be at any angle), then move and click for its width, then for its height. Angled walls and blocks are drawn directly. Stairs and ramps climb from the first point to the second (R, turn, is gone; F still flips them). Walls, doorways and windows skip the width step: theirs is Wall Thickness. The width is counted on the grid from the line.
+- **Blockout: an arch can be drawn straight into a wall.** With Arch, click one end of the opening's top edge on the wall's face, click the other end, move down and click for how far the arch comes down, then click again: it starts as deep as the wall is thick ("Through the wall"), or move the mouse to set another depth.
 - **Blockout: Arch is now only the round top of an opening.** It used to be a whole wall with an arched doorway in it. Now it is the curved piece alone, as long and as tall as you draw it, so it goes over a doorway of any size. New setting Arch Crown: solid left above the top of the opening (0 by default).
 - **Blockout: Ctrl snaps to the brush you point at.** Hold Ctrl at any step of drawing a shape. At the first click and while drawing the footprint: on a corner of another brush the shape's corner goes to it; near an edge it lines up across the edge and still follows the mouse along it; on a face it sits flush with the face. While setting the height: near the top edge of a wall gives that wall's height, on a floor or a top face gives that level. A yellow mark shows the point taken.
 - **Blockout: Shift draws off the grid** (this was Ctrl).

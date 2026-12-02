@@ -1,11 +1,16 @@
-"""Blockout: draw shapes that are convex brushes. Click a surface, move and click for the footprint, move and click
-for the height (nothing is held down): a block, wall, doorway, window, arch, floor, stairs, ramp, cylinder or room (core/blockshapes.py: every
+"""Blockout: draw shapes that are convex brushes. Click a surface, move and click for the shape's length (a line at any
+angle on the surface), move and click for its width, move and click for its height (nothing is held down; walls skip
+the width: theirs is Wall Thickness): a block, wall, doorway, window, arch, floor, stairs, ramp, cylinder or room (core/blockshapes.py: every
 piece is convex, one brush each), added as an object or carved out of the brushes it touches (the brushes are cut
 into convex pieces round it, core/csg.py). On the grid (game units), aligned to the surface. The tool stays on
 until Esc.
 
-Keys: click = start, move + click = the footprint, move + click = the height. 1-0 or Tab = the shape; C = add / carve;
-F = flip (stairs and ramps climb the other way, a wall's thickness goes to its other side); R = turn a quarter;
+An arch drawn on a wall stands in the wall: its line is its top edge, the second step how far down it comes, the
+third how deep it goes (it starts as deep as the wall is thick).
+
+Keys: click = start, move + click = the line, move + click = the width, move + click = the height. 1-0 or Tab = the shape; C = add / carve;
+F = flip (stairs and ramps climb the other way, a wall's thickness goes to its other side; they climb from the
+line's first point to its second);
 [ ] = grid size; Shift = off the grid; Ctrl held at a block's first click = carve it (it shows red; blocks only); right mouse or Backspace = drop the shape being drawn; Esc = leave the tool.
 Alt+click a face = draw on that face's grid from then on (its plane, carried on past its edges, lined up with its
 longest edge and one of its corners), whatever is under the mouse; Alt+right click = back to the surface under the
@@ -166,10 +171,14 @@ def sizes(scene) -> bs.Sizes:
 class Drawn:
     """A shape as drawn: the surface's frame (n, u, v, and d0 along n, game units), the drag from (a0, b0) to
     (a1, b1) along u, v, the height h (below the surface when negative), and how it is turned."""
-    def __init__(self, shape, n, u, v, d0, a0, b0, a1, b1, h, upm, sz=None, flip=False, turn=False):
+    def __init__(self, shape, n, u, v, d0, a0, b0, a1, b1, h, upm, sz=None, flip=False, turn=False, lined=False,
+                 own_width=False):
         self.shape, self.n, self.u, self.v, self.d0 = shape, n, u, v, d0
         self.a0, self.b0, self.a1, self.b1, self.h, self.upm = a0, b0, a1, b1, h, upm
         self.sz, self.flip, self.turn = sz or bs.Sizes(), flip, turn
+        # lined: the shape runs along u whatever its width (it was drawn as a line along u, then a width)
+        # own_width: a wall shape as thick as drawn (b0 to b1), not as thick as Wall Thickness
+        self.lined, self.own_width = lined, own_width
 
     def layout(self):
         """(length, width, height, to_frame): the shape's own box and how a point (l, w, h) of it sits in the
@@ -177,11 +186,13 @@ class Drawn:
         da, db = self.a1 - self.a0, self.b1 - self.b0
         sign = lambda x: -1.0 if x < 0 else 1.0
         if self.shape in bs.DIRECTED:
-            run_a = (abs(da) >= abs(db)) != self.turn
+            run_a = True if self.lined else (abs(da) >= abs(db)) != self.turn
             d_run, d_oth = (da, db) if run_a else (db, da)
             start_run, start_oth = (self.a0, self.b0) if run_a else (self.b0, self.a0)
             L, s_run, s_oth = abs(d_run), sign(d_run), sign(d_oth)
-            if self.shape in bs.WALLS:
+            if self.shape in bs.WALLS and self.own_width:
+                W = abs(d_oth)
+            elif self.shape in bs.WALLS:
                 W = self.sz.wall_thickness
                 if self.flip:                          # (a wall: its thickness to the other side)
                     s_oth = -s_oth
@@ -318,8 +329,8 @@ def carve_shape(context, drawn: Drawn, material=None) -> int:
 class HL_OT_draw_brush(bpy.types.Operator):
     bl_idname = "hammerless.draw_brush"
     bl_label = "Draw Shape"
-    bl_description = ("Draw a blockout shape made of convex brushes: click a surface, move and click for its footprint, move "
-                      "for its height, click. 1-0 / Tab: the shape; C: add or carve; F: flip; R: turn; [ ]: grid; "
+    bl_description = ("Draw a blockout shape made of convex brushes: click a surface, move and click for its length (a line "
+                      "at any angle), then its width, then its height. 1-0 / Tab: the shape; C: add or carve; F: flip; [ ]: grid; "
                       "Ctrl: snap to the brush under the mouse; Shift: off the grid; Alt+click a face: draw on its grid (Alt+right click: back to normal); "
                       "right mouse: drop the shape; Esc: leave the tool")
     bl_options = {"REGISTER", "UNDO"}
@@ -570,18 +581,18 @@ class HL_OT_draw_brush(bpy.types.Operator):
 
     def _bounds(self):
         """(a0, a1, b0, b1) round the shape drawn so far, along u and v (game units), or None."""
-        d = self._drawn()
+        d = self._drawn(preview=True)
         if d is None:
             return None
-        if self.stage == "DRAG" and self.shape not in bs.NO_HEIGHT:
-            d.h = float(self.grid) if self.mode == "ADD" else -float(self.grid)
         aa, bb = [], []
-        for pts, _faces in d.pieces():
+        for pts, _faces in (d.pieces() if d.ready() else []):
             for q in pts:
                 aa.append(q.dot(self.u))
                 bb.append(q.dot(self.v))
-        if not aa:
-            return None
+        if not aa:                                     # (a line so far, or a line and a width)
+            if self.stage not in ("LINE", "WIDTH"):
+                return None
+            return self.a0, self.a1, min(self.b0, self.b1), max(self.b0, self.b1)
         return min(aa), max(aa), min(bb), max(bb)
 
     def _overlay(self, rv3d) -> dict:
@@ -658,21 +669,95 @@ class HL_OT_draw_brush(bpy.types.Operator):
                     (self.u * (a + r) + self.v * (b + k * step) + base) / self.upm]
         return [tuple(q) for q in out]
 
-    def _drawn(self):
+    def _upright(self) -> bool:
+        """An arch drawn on a wall: it stands in the wall. Its line is its top edge, the second step is how far
+        down it comes, the third how deep it goes through the wall."""
+        return self.shape == "ARCH" and abs(self.n.z) < 0.5
+
+    def _needs_width(self) -> bool:
+        """Whether the shape's width is drawn (walls take theirs from Wall Thickness)."""
+        return self.shape not in bs.WALLS or self._upright()
+
+    def _along(self, qa: float, qb: float) -> None:
+        """The second point of the line, at (qa, qb) on the surface's grid: from here on u runs along the line from
+        its first point, v across it, and the shape is measured from the line's first point."""
+        bu, bv, bou, bov = self.base
+        da, db = qa - self.pa, qb - self.pb
+        length = math.hypot(da, db)
+        if length < 1e-6:
+            self.u, self.v, self.ou, self.ov = bu.copy(), bv.copy(), bou, bov
+            self.a0 = self.a1 = self.pa
+            self.b0 = self.b1 = self.pb
+            return
+        if abs(db) <= 1e-6 * length:                   # (along the grid: exactly its direction)
+            u = bu * (1.0 if da > 0 else -1.0)
+        elif abs(da) <= 1e-6 * length:
+            u = bv * (1.0 if db > 0 else -1.0)
+        else:
+            u = ((bu * da + bv * db) / length).normalized()
+        v = self.n.cross(u)
+        first = bu * self.pa + bv * self.pb + self.n * self.d0
+        self.u, self.v = u, v
+        self.ou, self.ov = first.dot(u), first.dot(v)
+        self.a0, self.a1 = self.ou, self.ou + length
+        self.b0 = self.b1 = self.ov
+        self.angle = math.degrees(math.atan2(db, da))
+
+    def _first_height(self, context) -> None:
+        """The height stage starts: a grid cell up (down when carving). An arch on a wall starts as deep as the
+        wall is thick, and that depth is a named height (Through the wall)."""
+        self.stage = "HEIGHT"
+        self.h = float(self.grid) if self.mode == "ADD" else -float(self.grid)
+        self.through = None
+        if self._upright():
+            deep = -self.sz.wall_thickness
+            obj = self.hit_obj
+            try:
+                if obj is not None and obj.type == "MESH":
+                    lo = min(((obj.matrix_world @ q.co) * self.upm).dot(self.n) for q in obj.data.vertices) - self.d0
+                    if lo < -0.5:
+                        deep = max(-MAX_HEIGHT, round(lo, 3))
+                    self.through = deep
+            except (ReferenceError, ValueError):
+                pass
+            self.h = deep
+        self.hold_px = self.mouse_px
+
+    def _drawn(self, preview: bool = False):
+        """The shape as drawn so far. preview: before its height is set, a grid cell tall (to show its footprint)."""
         if self.a0 is None:
             return None
-        return Drawn(self.shape, self.n, self.u, self.v, self.d0, self.a0, self.b0, self.a1, self.b1, self.h,
-                     self.upm, self.sz, self.flip, self.turn)
+        h = self.h
+        if preview and self.stage in ("LINE", "WIDTH") and self.shape not in bs.NO_HEIGHT:
+            h = float(self.grid) if self.mode == "ADD" and not self._upright() else -float(self.grid)
+        if self._upright():
+            # (the arch's own up is from where the mouse came down to, back to the line; its thickness the depth)
+            drop = self.b1 - self.b0
+            way = -1.0 if drop < 0 else 1.0
+            return Drawn("ARCH", self.v * -way, self.u, self.n, -way * self.b1, self.a0, self.d0, self.a1,
+                         self.d0 + h, abs(drop), self.upm, self.sz, lined=True, own_width=True)
+        return Drawn(self.shape, self.n, self.u, self.v, self.d0, self.a0, self.b0, self.a1, self.b1, h,
+                     self.upm, self.sz, self.flip, lined=True)
+
+    def _line(self) -> list:
+        """The line drawn so far, and its width (Blender units, point pairs)."""
+        base = self.n * self.d0
+        pts = [(self.u * a + self.v * b + base) / self.upm
+               for a, b in ((self.a0, self.b0), (self.a1, self.b0), (self.a1, self.b1), (self.a0, self.b1))]
+        if abs(self.b1 - self.b0) < 1e-6:
+            return [tuple(pts[0]), tuple(pts[1])]
+        return [tuple(q) for i in range(4) for q in (pts[i], pts[(i + 1) % 4])]
 
     def _edges(self):
         """The lines of the shape drawn so far (Blender units), as point pairs."""
-        d = self._drawn()
+        d = self._drawn(preview=True)
         if d is None:
             return []
-        if self.stage == "DRAG" and self.shape not in bs.NO_HEIGHT:       # (its footprint, a grid cell tall)
-            d.h = float(self.grid) if self.mode == "ADD" else -float(self.grid)
+        pieces = d.pieces() if d.ready() else []
+        if not pieces:
+            return self._line() if self.stage in ("LINE", "WIDTH") else []
         out, seen = [], set()
-        for pts, faces in d.pieces():
+        for pts, faces in pieces:
             for f in faces:
                 for i in range(len(f)):
                     a, b = pts[f[i]], pts[f[(i + 1) % len(f)]]
@@ -734,20 +819,41 @@ class HL_OT_draw_brush(bpy.types.Operator):
         self.level_from = None
         self.guide = None
         self.face_box = None
+        self.base = None                               # (the surface's grid, while the line is drawn on it)
+        self.pa = self.pb = self.qa = self.qb = 0.0
+        self.angle = 0.0
+        self.through = None
+        self.hold_px = (0, 0)
 
     def _status(self, context):
         if context.area is None:
             return
         what = bs.NAMES[self.shape] + (" (carve)" if self.mode == "CARVE" else "")
         d = self._drawn()
+        taken = ("   (taken from under the mouse)" if self.level_from is not None
+                 else "   Ctrl: snap to what the mouse is on")
         if self.stage == "HOVER" or d is None:
-            text = f"{what}: click to start its footprint on " + ("the picked face's grid (Alt+right click: back to normal)"
-                                                         if self.plane is not None else "a surface")
-        elif self.stage == "DRAG":
-            L, W, _H, _f = d.layout()
-            text = f"{what} {L:g} x {W:g}: click" + ("" if self.shape in bs.NO_HEIGHT else ", then set the height") + (
-                "   (corner taken from under the mouse)" if self.level_from is not None
-                else "   Ctrl: snap to what the mouse is on")
+            text = f"{what}: click where it starts, on " + ("the picked face's grid (Alt+right click: back to normal)"
+                                                             if self.plane is not None else "a surface")
+            if self.shape == "ARCH" and self.marker is not None and self._upright():
+                text = f"{what} in a wall: click one end of its top edge"
+        elif self.stage == "LINE":
+            length = self.a1 - self.a0
+            off = abs(self.angle / 90.0 - round(self.angle / 90.0)) > 1e-6
+            then = ("how far down it comes" if self._upright() else "its width" if self._needs_width()
+                    else "its height")
+            text = (f"{what} {length:g} long" + (f", turned {round(abs(self.angle) % 90.0, 1):g} degrees" if off else "")
+                    + f": click its other end (any angle), then set {then}" + taken)
+        elif self.stage == "WIDTH":
+            wide = abs(self.b1 - self.b0)
+            if self._upright():
+                text = f"{what} {self.a1 - self.a0:g} wide, {wide:g} tall: click, then set how deep it goes" + taken
+            else:
+                text = f"{what} {self.a1 - self.a0:g} x {wide:g}: click" + (
+                    "" if self.shape in bs.NO_HEIGHT else ", then set the height") + taken
+        elif self._upright():
+            text = f"{what} {d.size_text()}: click to place" + (
+                " (through the wall)" if self.guide is not None else "") + "   Ctrl: the depth of what the mouse is on"
         else:
             reach = {"step": "the player walks up it", "jump": "the player jumps onto it",
                      "wall": "too tall to get onto"}[bs.reach(self.h, self.sz)]
@@ -756,7 +862,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
                 ": click to place (height taken from under the mouse)" if self.level_from is not None
                 else ": click to place   Ctrl: the height of what the mouse is on")
         context.area.header_text_set(
-            f"{text}   |   grid {self.grid} [ ]   1-0 / Tab: shape   C: add / carve   F: flip   R: turn   "
+            f"{text}   |   grid {self.grid} [ ]   1-0 / Tab: shape   C: add / carve   F: flip   "
             "O: grid on blockouts   Ctrl at a block's first click: carve, after it: snap to brushes   Shift: off the grid   Alt+click: grid from a face   Ctrl+Z: undo   right mouse: drop   Esc: done")
         context.area.tag_redraw()
 
@@ -839,8 +945,6 @@ class HL_OT_draw_brush(bpy.types.Operator):
                 blockgrid.touch()
             elif event.type == "F":
                 self.flip = not self.flip
-            elif event.type == "R":
-                self.turn = not self.turn
         self.sz = sizes(context.scene)                 # (a size changed in the panel shows at once)
         if self.settings is not None and self.settings.show_grid and blockgrid.dirty():
             blockgrid.rebuild(context)                 # (the grid follows what was drawn, carved, moved, undone)
@@ -873,25 +977,45 @@ class HL_OT_draw_brush(bpy.types.Operator):
                 self.face_box = self._face_box(obj, index)
                 if click:
                     self.hit_obj, self.hit_index = obj, index
+                    self.base = (self.u.copy(), self.v.copy(), self.ou, self.ov)
+                    self.pa, self.pb = self.qa, self.qb = a, b
                     self.a0, self.b0 = a, b
                     self.a1, self.b1 = a, b
-                    self.stage = "DRAG"
-        elif self.stage == "DRAG":
+                    self.stage = "LINE"
+        elif self.stage == "LINE":
+            # (the line's other end: any point of the surface's grid, so the line is at any angle)
+            self.u, self.v, self.ou, self.ov = self.base[0].copy(), self.base[1].copy(), self.base[2], self.base[3]
             p = self._to_plane(context, event)
             got = self._foot_from(context, event, snap) if event.ctrl else None
             self.level_from = None
-            if got is not None:                        # (Ctrl: its corner goes to what the mouse is on)
-                self.a1, self.b1, self.level_from = got
+            if got is not None:                        # (Ctrl: the end goes to what the mouse is on)
+                self.qa, self.qb, self.level_from = got
             elif p is not None:
-                self.a1, self.b1 = self._coords(p, snap)
-            if click:                                  # (the second click: the footprint is set)
-                if not self._drawn().ready():
-                    pass                               # (no area yet: still drawing it)
+                self.qa, self.qb = self._coords(p, snap)
+            self._along(self.qa, self.qb)
+            if click and self.a1 - self.a0 > 1e-6:     # (the second click: the line is set)
+                if self._needs_width():
+                    self.stage = "WIDTH"
+                else:
+                    self._first_height(context)
+        elif self.stage == "WIDTH":
+            p = self._to_plane(context, event)
+            got = self._foot_from(context, event, snap) if event.ctrl else None
+            self.level_from = None
+            if got is not None:                        # (Ctrl: as wide as to what the mouse is on)
+                self.b1, self.level_from = got[1], got[2]
+            elif p is not None:
+                self.b1 = self._coords(p, snap)[1]
+            if click:                                  # (the third click: the footprint is set)
+                d = self._drawn(preview=True)
+                if not self._needs_width():            # (changed to a wall meanwhile: it has its thickness)
+                    self._first_height(context)
+                elif not (d.ready() and d.pieces()):
+                    pass                               # (no width yet: still drawing it)
                 elif self.shape in bs.NO_HEIGHT:
                     return self._place(context)
                 else:
-                    self.stage = "HEIGHT"
-                    self.h = float(self.grid) if self.mode == "ADD" else -float(self.grid)
+                    self._first_height(context)
         elif self.stage == "HEIGHT":
             origin, direction = self._ray(context, event)
             centre = self.u * ((self.a0 + self.a1) / 2) + self.v * ((self.b0 + self.b1) / 2) + self.n * self.d0
@@ -905,11 +1029,18 @@ class HL_OT_draw_brush(bpy.types.Operator):
             got = self._height_from(context, event) if event.ctrl else None
             self.level_from = None
             self.guide = None
+            still = self._upright() and math.hypot(self.mouse_px[0] - self.hold_px[0],
+                                                   self.mouse_px[1] - self.hold_px[1]) < SNAP_PIXELS
             if got is not None:                        # (Ctrl: as high as what the mouse is on)
                 self.h, self.level_from = got
+            elif still:                                # (an arch in a wall: as deep as the wall until the mouse moves)
+                self.guide = ("Through the wall", self.through) if self.through is not None else None
             elif abs(den) > 0.003:                     # (looking nearly straight along it, the mouse says nothing)
                 t = (e - b * dd) / den
                 self.guide = self._guide_for(t * self.upm) if snap else None
+                if snap and self.through is not None and self._upright() \
+                        and abs(t * self.upm - self.through) <= max(GUIDE_REACH, float(self.grid)):
+                    self.guide = ("Through the wall", self.through)
                 if self.guide is not None:             # (a height the game cares about: exactly it)
                     self.h = self.guide[1]
                 else:
@@ -1159,7 +1290,10 @@ class HL_PT_blockout(bpy.types.Panel):
         col = layout.column(align=True)
         col.scale_y = 0.8
         col.label(text="Click, move, click; then the height, click", icon="INFO")
-        col.label(text="1-0 shape, C carve, F flip, R turn, Esc done")
+        col.label(text="Click, click: a line at any angle")
+        col.label(text="Then its width, then its height")
+        col.label(text="Arch on a wall: its top edge, down, through")
+        col.label(text="1-0 shape, C carve, F flip, Esc done")
         col.label(text="Alt+click a face: draw on its grid")
         col.label(text="Alt+right click: back to normal")
         col.label(text="Ctrl at a block's first click: carve it")
