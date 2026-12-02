@@ -276,9 +276,100 @@ def duplicate(obj, offsets, upm: float) -> list:
     return out
 
 
+def brush_faces(me, index: int) -> list:
+    """The faces of the brush (the mesh's loose part) a face belongs to."""
+    by_vert = {}
+    for p in me.polygons:
+        for v in p.vertices:
+            by_vert.setdefault(v, []).append(p.index)
+    seen, todo = {index}, [index]
+    while todo:
+        for v in me.polygons[todo.pop()].vertices:
+            for other in by_vert[v]:
+                if other not in seen:
+                    seen.add(other)
+                    todo.append(other)
+    return sorted(seen)
+
+
+def hide_brush(obj, index: int) -> int:
+    """The brush a face belongs to, hidden in the view (it is still part of the map). Returns its face count."""
+    me = obj.data
+    faces = brush_faces(me, index)
+    verts = set()
+    for i in faces:
+        me.polygons[i].hide = True
+        verts.update(me.polygons[i].vertices)
+    for e in me.edges:
+        if e.vertices[0] in verts and e.vertices[1] in verts:
+            e.hide = True
+    for v in verts:
+        me.vertices[v].hide = True
+    me.update()
+    blockgrid.touch()
+    return len(faces)
+
+
+def show_all(context) -> int:
+    """Every hidden brush of every blockout object shown again. Returns how many objects had some."""
+    n = 0
+    for obj in context.view_layer.objects:
+        if not blockgrid.is_blockout(obj):
+            continue
+        me = obj.data
+        if not any(p.hide for p in me.polygons):
+            continue
+        for part in (me.polygons, me.edges, me.vertices):
+            part.foreach_set("hide", [False] * len(part))
+        me.update()
+        n += 1
+    blockgrid.touch()
+    return n
+
+
 # ---------------------------------------------------------------- in the tool
 class EditTools:
     """The tools, as part of the blockout tool's modal operator (drawbrush.HL_OT_draw_brush)."""
+
+    def _brush_click(self, context, event, what: str) -> None:
+        """Ctrl / Shift / Alt + right click: delete the brush under the mouse, hide it, show every hidden one."""
+        if what == "SHOW":
+            n = show_all(context)
+            self.report({"INFO"}, f"Hidden brushes shown again in {n} object{'s' if n != 1 else ''}" if n
+                        else "No brush is hidden")
+        else:
+            origin, direction = self._ray(context, event)
+            dg = context.evaluated_depsgraph_get()
+            hit, loc, normal, index, obj, _m = blockgrid.cast(context, dg, origin, direction)
+            if not hit or not blockgrid.is_blockout(obj):
+                self.report({"WARNING"}, "Point at a brush of a blockout object")
+                return
+            name = obj.name
+            if what == "HIDE":
+                if not 0 <= index < len(obj.data.polygons):
+                    return
+                hide_brush(obj, index)
+                self.report({"INFO"}, f"A brush of {name} hidden (Alt+right click: show all)")
+            else:
+                parts, recs = brushes(obj, self.upm)
+                n = Vector(normal).normalized()
+                found = find_piece(parts, n, (Vector(loc) * self.upm).dot(n), Vector(loc) * self.upm)
+                if found is None and len(parts) > 1:
+                    self.report({"WARNING"}, "That brush cannot be told apart from the rest of its object")
+                    return
+                left = [raw for i, (_s, _c, raw) in enumerate(parts) if found is not None and i != found[0]]
+                if left:
+                    write(obj, left, recs, self.upm)
+                else:                                      # (its only brush: the object goes)
+                    bpy.data.objects.remove(obj, do_unlink=True)
+                    blockgrid.touch()
+                self.report({"INFO"}, f"A brush of {name} deleted")
+        self.made += 1
+        try:
+            bpy.ops.ed.undo_push(message={"SHOW": "Show Brushes", "HIDE": "Hide Brush", "DELETE": "Delete Brush"}[what])
+        except RuntimeError:
+            pass
+        self._start_over()
 
     def _edit_reset(self) -> None:
         self.ed = None                 # (the change being made: what was clicked)
@@ -388,7 +479,7 @@ class EditTools:
         self._edit_reset()
         origin, direction = self._ray(context, event)
         dg = context.evaluated_depsgraph_get()
-        hit, loc, normal, index, obj, matrix = context.scene.ray_cast(dg, origin, direction)
+        hit, loc, normal, index, obj, matrix = blockgrid.cast(context, dg, origin, direction)
         if not hit or not blockgrid.is_blockout(obj):
             if hit and obj is not None:
                 self.edit_text = "not a blockout object"

@@ -16,8 +16,10 @@ F = flip (stairs and ramps climb the other way, a wall's thickness goes to its o
 line's first point to its second);
 [ ] = grid size; Shift = off the grid; Ctrl held at a block's first click = carve it (it shows red; blocks only); right mouse or Backspace = drop the shape being drawn; Esc = leave the tool.
 Alt+click a face = draw on that face's grid from then on (its plane, carried on past its edges, lined up with its
-longest edge and one of its corners), whatever is under the mouse; Alt+right click, or Alt+click on empty space = back to the
-surface under the mouse and the world's grid.
+longest edge and one of its corners), whatever is under the mouse; Alt+click on empty space = back to the
+surface under the mouse and the world's grid. Ctrl+right click = delete the brush under the mouse (one brush of
+its object); Shift+right click = hide it (only in the view: it is still built); Alt+right click = show every
+hidden brush again.
 Ctrl held while drawing the footprint (its first corner too) = the corner goes to what the mouse is on: a corner of another brush (both
 ways), an edge (only across the edge: along it the corner still follows the mouse on the grid) or a face (flush
 with it). While the height is set a ruler stands on the shape's nearest corner (a tick per grid step, numbered every
@@ -334,7 +336,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
     bl_label = "Draw Shape"
     bl_description = ("Draw a blockout shape made of convex brushes: click a surface, move and click for its length (a line "
                       "at any angle), then its width, then its height. 1-0 / Tab: the shape; F: flip; [ ]: grid; "
-                      "Ctrl: snap to the brush under the mouse; Shift: off the grid; Alt+click a face: draw on its grid (Alt+right click: back to normal); "
+                      "Ctrl: snap to the brush under the mouse; Shift: off the grid; Alt+click a face: draw on its grid (Alt+click empty space: back to normal); Ctrl / Shift / Alt + right click: delete / hide a brush / show all; "
                       "right mouse: drop the shape; Esc: leave the tool")
     bl_options = {"REGISTER", "UNDO"}
     mode: EnumProperty(name="Mode", default="ADD", items=[
@@ -381,7 +383,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         """Alt+click: the face under the mouse becomes the grid (see the module's notes)."""
         origin, direction = self._ray(context, event)
         dg = context.evaluated_depsgraph_get()
-        hit, loc, normal, index, obj, matrix = context.scene.ray_cast(dg, origin, direction)
+        hit, loc, normal, index, obj, matrix = blockgrid.cast(context, dg, origin, direction)
         if not hit:                                   # (empty space: back to the world's grid)
             if self.plane is not None:
                 self.plane = None
@@ -409,7 +411,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         g = corner * self.upm
         self.plane = {"n": n, "u": u, "v": v, "d0": g.dot(n), "ou": g.dot(u), "ov": g.dot(v),
                       "obj": obj.name if obj is not None else "", "index": index}
-        self.report({"INFO"}, "Drawing on that face's grid (Alt+right click: back to normal)")
+        self.report({"INFO"}, "Drawing on that face's grid (Alt+click empty space: back to normal)")
 
     def _hover(self, context, event):
         origin, direction = self._ray(context, event)
@@ -420,7 +422,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                 return None
             return loc, pl["n"], bpy.data.objects.get(pl["obj"]), pl["index"]
         dg = context.evaluated_depsgraph_get()
-        hit, loc, normal, index, obj, _m = context.scene.ray_cast(dg, origin, direction)
+        hit, loc, normal, index, obj, _m = blockgrid.cast(context, dg, origin, direction)
         if not hit:                                   # (nothing under the mouse: the ground at the cursor's height)
             z = context.scene.cursor.location.z
             loc = intersect_line_plane(origin, origin + direction, Vector((0, 0, z)), Vector((0, 0, 1)))
@@ -446,7 +448,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         grid; a face or edge at a slant to the drawing's directions gives the point on it as it is."""
         origin, direction = self._ray(context, event)
         dg = context.evaluated_depsgraph_get()
-        hit, loc, normal, index, obj, matrix = context.scene.ray_cast(dg, origin, direction)
+        hit, loc, normal, index, obj, matrix = blockgrid.cast(context, dg, origin, direction)
         if not hit:
             return None
         point, free_u, free_v = Vector(loc), True, True
@@ -509,7 +511,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         wall's top edge its top, on a floor or a top face that face's level."""
         origin, direction = self._ray(context, event)
         dg = context.evaluated_depsgraph_get()
-        hit, loc, _normal, index, obj, matrix = context.scene.ray_cast(dg, origin, direction)
+        hit, loc, _normal, index, obj, matrix = blockgrid.cast(context, dg, origin, direction)
         if not hit:
             return None
         at = (loc * self.upm).dot(self.n) - self.d0
@@ -860,7 +862,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         taken = ("   (taken from under the mouse)" if self.level_from is not None
                  else "   Ctrl: snap to what the mouse is on")
         if self.stage == "HOVER" or d is None:
-            text = f"{what}: click where it starts, on " + ("the picked face's grid (Alt+right click: back to normal)"
+            text = f"{what}: click where it starts, on " + ("the picked face's grid (Alt+click empty space: back to normal)"
                                                              if self.plane is not None else "a surface")
             if self.shape == "ARCH" and self.marker is not None and self._upright():
                 text = f"{what} in a wall: click one end of its top edge"
@@ -948,12 +950,15 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         click = event.type == "LEFTMOUSE" and event.value in ("PRESS", "DOUBLE_CLICK")
         if self.stage == "HOVER" and not self._over_view(context, event):
             return {"PASS_THROUGH"}                    # (over a panel: its settings can be changed meanwhile)
-        if event.alt and self.stage == "HOVER" and event.type in ("LEFTMOUSE", "RIGHTMOUSE"):
-            if event.value in ("PRESS", "DOUBLE_CLICK"):       # (the grid: from a face, or back to normal)
-                if event.type == "LEFTMOUSE":
-                    self._pick_plane(context, event)
-                else:
-                    self.plane = None
+        if event.type == "RIGHTMOUSE" and self.stage == "HOVER" and (event.ctrl or event.shift or event.alt):
+            # (Ctrl: delete the brush under the mouse; Shift: hide it; Alt: show every hidden brush again)
+            if event.value in ("PRESS", "DOUBLE_CLICK"):
+                self._brush_click(context, event, "DELETE" if event.ctrl else "HIDE" if event.shift else "SHOW")
+                self._status(context)
+            return {"RUNNING_MODAL"}
+        if event.alt and self.stage == "HOVER" and event.type == "LEFTMOUSE":
+            if event.value in ("PRESS", "DOUBLE_CLICK"):       # (the grid: from a face; on empty space, the world's)
+                self._pick_plane(context, event)
                 self._status(context)
             return {"RUNNING_MODAL"}
         if event.value == "PRESS":
@@ -1344,6 +1349,8 @@ class HL_PT_blockout(bpy.types.Panel):
         col.label(text="Then its width, then its height")
         col.label(text="Arch on a wall: its top edge, down, through")
         col.label(text="1-0 shape, F flip, Esc done")
+        col.label(text="Ctrl+right click: delete a brush")
+        col.label(text="Shift+right click: hide it, Alt+: show all")
         col.label(text="M move (1 corner, 2 edge, 3 side), C cut")
         col.label(text="H hollow, B bevel, D duplicate, E extrude")
         col.label(text="Alt+click a face: draw on its grid")

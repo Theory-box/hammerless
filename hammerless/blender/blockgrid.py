@@ -181,6 +181,23 @@ def frame_of(obj, index: int):
             float(got["o"][index][0]), float(got["o"][index][1]))
 
 
+def cast(context, dg, origin, direction):
+    """scene.ray_cast, past the faces that are hidden (a hidden brush is not there to point at)."""
+    from mathutils import Vector
+    origin, direction = Vector(origin), Vector(direction)
+    got = (False, None, None, -1, None, None)
+    for _ in range(64):
+        got = context.scene.ray_cast(dg, origin, direction)
+        hit, loc, _n, index, obj, _m = got
+        if not hit or obj is None or obj.type != "MESH":
+            return got
+        me = obj.data
+        if not (0 <= index < len(me.polygons) and me.polygons[index].hide):
+            return got
+        origin = Vector(loc) + direction.normalized() * 1e-4
+    return (False, got[1], got[2], -1, None, got[5])
+
+
 def major_for(grid: float) -> float:
     return MAJOR if grid < MAJOR else grid * 4.0
 
@@ -226,6 +243,13 @@ def triangles(context):
         me.loop_triangles.foreach_get("vertices", tri)
         face = np.empty(count, np.int32)
         me.loop_triangles.foreach_get("polygon_index", face)
+        hidden = np.empty(len(me.polygons), bool)
+        me.polygons.foreach_get("hide", hidden)
+        if hidden.any():                               # (a hidden brush has no grid either)
+            keep = ~hidden[face]
+            if not keep.any():
+                continue
+            face, tri = face[keep], tri.reshape(-1, 3)[keep].reshape(-1)
         at = got["world"][tri]
         of = np.repeat(face, 3)
         place = np.column_stack([np.einsum("ij,ij->i", at, got["u"][of]), np.einsum("ij,ij->i", at, got["v"][of])])

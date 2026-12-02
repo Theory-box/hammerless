@@ -246,6 +246,40 @@ steps += key("ESC") + [lambda: check(op() is not None and op().tool == "DRAW", "
                      lambda: check(drawbrush._draw["error"] is None, f"the overlay draws with no error ({drawbrush._draw['error']})")]
 
 
+# ---- Shift+right click hides the brush under the mouse, Alt+right click shows all, Ctrl+right click deletes it
+TOPB = (96, 32, 128)           # (on the brush extruded from A)
+
+
+def rmb(**mods):
+    return [lambda: ev("RIGHTMOUSE", "PRESS", *spot(*TOPB), **mods), lambda: ev("RIGHTMOUSE", "RELEASE", *spot(*TOPB), **mods)]
+
+
+def hidden():
+    me = bpy.data.objects["A"].data
+    n = sum(p.hide for p in me.polygons)
+    check(n == 6 and len(me.polygons) > 6, f"Shift+right click: that brush's faces are hidden, the rest are not ({n})")
+    check(op() is not None and op().tool == "DRAW", "the tool is still on")
+
+
+def through():
+    z = op().marker.z * upm() if op().marker is not None else None
+    check(z is not None and z < 127, f"the mouse goes through a hidden brush to what is behind it (it lands at height {z})")
+
+
+def shown():
+    check(not any(p.hide for p in bpy.data.objects["A"].data.polygons), "Alt+right click: every brush is shown again")
+
+
+def deleted():
+    pts = A()
+    check(len(pts) == 18 and max(q.z for q in pts) < 96.05, f"Ctrl+right click: that brush is gone, the others stay ({len(pts)} corners)")
+    check(op() is not None, "the tool is still on")
+
+
+steps += move(*TOPB) + rmb(shift=True) + [hidden] + move(95, 31, 128) + move(*TOPB) + [through]
+steps += rmb(alt=True) + [shown] + move(95, 31, 128) + move(*TOPB) + rmb(ctrl=True) + [deleted]
+
+
 def finish():
     check(op() is not None, "the tool is still on at the end")
     print("EDIT", "FAILED: " + "; ".join(fails) if fails else "OK")
