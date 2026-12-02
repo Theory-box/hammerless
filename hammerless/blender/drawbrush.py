@@ -12,13 +12,17 @@ longest edge and one of its corners), whatever is under the mouse; Alt+right cli
 mouse and the world's grid.
 Ctrl held while drawing the footprint (its first corner too) = the corner goes to what the mouse is on: a corner of another brush (both
 ways), an edge (only across the edge: along it the corner still follows the mouse on the grid) or a face (flush
-with it). Ctrl held while setting the height = the height of what the mouse is on: the nearest corner's of the face under it
+with it). While the height is set a ruler stands on the shape's nearest corner (a tick per grid step, numbered every
+fourth) and the footprint's sizes are written on its edges; a height near one the game cares about (a step the
+player walks up, a window's sill and top, the crouched and standing player, a jump, a door: the Sizes and Player
+settings) is taken exactly, a blue line shows it and its name appears by the mouse. Ctrl held while setting the height = the height of what the mouse is on: the nearest corner's of the face under it
 (the top of a wall when the mouse is near its top edge, a floor's level when it is on the floor).
 The view moves as usual (middle mouse, wheel, numpad)."""
 from __future__ import annotations
 
 import math
 
+import blf
 import bpy
 
 from .mapcollection import select_new
@@ -34,7 +38,8 @@ from ..core import blockshapes as bs
 GRIDS = (1, 2, 4, 8, 16, 32, 64, 128)
 MAX_HEIGHT = 16384.0          # (game units: half the height of a Source map)
 SNAP_PIXELS = 12.0            # (Ctrl: how near the mouse a corner or an edge is taken)
-_draw = {"handler": None, "op": None}
+GUIDE_REACH = 3.0             # (game units: how near a named height the mouse's height is taken as it)
+_draw = {"handler": None, "text": None, "op": None, "error": None}
 SHAPE_ITEMS = [(key, name, text) for key, name, text in bs.SHAPES]
 SHAPE_KEYS = [key for key, _n, _t in bs.SHAPES]
 NUMBER_KEYS = ("ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE", "ZERO")
@@ -101,6 +106,13 @@ class HL_BlockoutSettings(bpy.types.PropertyGroup):
                       "units ([ and ] change it while drawing)")
     keep_drawing: BoolProperty(name="Keep Drawing", default=True,
                                description="Stay in the tool after a shape, to draw the next (Esc leaves it)")
+    show_ruler: BoolProperty(name="Ruler", default=True,
+                             description="While drawing, show the footprint's sizes on its edges and a ruler up "
+                                         "the shape's nearest corner")
+    snap_guides: BoolProperty(name="Snap to Heights", default=True,
+                              description="While setting a height, stop on the heights the game cares about (step, "
+                                          "window sill and top, crouch, jump, player, door: the Sizes and Player "
+                                          "settings) and show their names")
     wall_thickness: FloatProperty(name="Wall Thickness", default=_D.wall_thickness, min=1, max=512,
                                   description="How thick walls, doorways, windows, arches and a room's walls are")
     floor_thickness: FloatProperty(name="Floor Thickness", default=_D.floor_thickness, min=1, max=512,
@@ -480,6 +492,98 @@ class HL_OT_draw_brush(bpy.types.Operator):
         best = max(-MAX_HEIGHT, min(MAX_HEIGHT, best))
         return best, loc + self.n * ((best - at) / self.upm)
 
+    def _guides(self) -> list:
+        """The named heights [(name, height)], from the Sizes and Player settings."""
+        z = self.sz
+        return [("Step up", z.step_height), ("Window sill", z.window_sill), ("Crouched player", z.crouch_height),
+                ("Jump onto", z.jump_height), ("Player", z.player_height),
+                ("Window top", z.window_sill + z.window_height), ("Door", z.door_height)]
+
+    def _guide_for(self, raw: float):
+        """The named height the mouse's height is on, or None. Only for shapes added upwards from a level surface
+        (these are heights above a floor)."""
+        if self.settings is not None and not self.settings.snap_guides:
+            return None
+        if self.mode != "ADD" or self.n.z < 0.99 or self.shape in bs.NO_HEIGHT:
+            return None
+        near = [(abs(raw - value), name, value) for name, value in self._guides() if abs(raw - value) <= GUIDE_REACH]
+        if not near:
+            return None
+        _d, name, value = min(near)
+        return name, value
+
+    def _bounds(self):
+        """(a0, a1, b0, b1) round the shape drawn so far, along u and v (game units), or None."""
+        d = self._drawn()
+        if d is None:
+            return None
+        if self.stage == "DRAG" and self.shape not in bs.NO_HEIGHT:
+            d.h = float(self.grid) if self.mode == "ADD" else -float(self.grid)
+        aa, bb = [], []
+        for pts, _faces in d.pieces():
+            for q in pts:
+                aa.append(q.dot(self.u))
+                bb.append(q.dot(self.v))
+        if not aa:
+            return None
+        return min(aa), max(aa), min(bb), max(bb)
+
+    def _overlay(self, rv3d) -> dict:
+        """The ruler for one view: {"ruler": point pairs, "guide": point pairs, "labels": [(point, text, colour)]}
+        (Blender units). The footprint's two sizes on the edges at the corner nearest the eye; while the height is
+        set, a ruler up that corner and, on a named height, a line round the shape at it."""
+        out = {"ruler": [], "guide": [], "labels": []}
+        if self.stage == "HOVER" or rv3d is None or (self.settings is not None and not self.settings.show_ruler):
+            return out
+        bd = self._bounds()
+        if bd is None:
+            return out
+        a0, a1, b0, b1 = bd
+        base = self.n * self.d0
+
+        def at(a, b, c=0.0):
+            return (self.u * a + self.v * b + base + self.n * c) / self.upm
+
+        corners = [(a0, b0, -1, -1), (a1, b0, 1, -1), (a1, b1, 1, 1), (a0, b1, -1, 1)]
+        view = rv3d.view_matrix
+        ca, cb, sa, sb = max(corners, key=lambda c: (view @ at(c[0], c[1])).z)       # (the nearest: the eye is at +z)
+        green, white = (0.3, 1.0, 0.45, 1.0), (0.92, 0.92, 0.92, 1.0)
+        if a1 - a0 > 1e-6:
+            out["labels"].append((at((a0 + a1) / 2, cb + sb * 10.0), f"{a1 - a0:g}", green))
+        if b1 - b0 > 1e-6:
+            out["labels"].append((at(ca + sa * 10.0, (b0 + b1) / 2), f"{b1 - b0:g}", green))
+        if self.stage != "HEIGHT" or self.shape in bs.NO_HEIGHT or self.h == 0.0:
+            return out
+        way, top = (1.0 if self.h > 0 else -1.0), abs(self.h)
+        step = float(self.grid)
+        while step < 8.0:
+            step *= 2.0
+        while top / step > 160.0:
+            step *= 2.0
+        major = step * 4.0
+        aside = (self.u * sa + self.v * sb).normalized()
+
+        def up(c, r=0.0):
+            return (self.u * ca + self.v * cb + base + self.n * (way * c) + aside * r) / self.upm
+
+        out["ruler"] += [up(0.0), up(top)]
+        k = 1
+        while k * step <= top + 1e-6:
+            c = k * step
+            big = abs(c / major - round(c / major)) < 1e-6
+            out["ruler"] += [up(c), up(c, 10.0 if big else 5.0)]
+            if big and top - c >= step * 0.99:
+                out["labels"].append((up(c, 16.0), f"{c:g}", white))
+            k += 1
+        out["labels"].append((up(top, 16.0), f"{top:g}", green))
+        if self.guide is not None:
+            g = 8.0
+            ring = [at(a0 - g, b0 - g, self.h), at(a1 + g, b0 - g, self.h), at(a1 + g, b1 + g, self.h),
+                    at(a0 - g, b1 + g, self.h)]
+            for i in range(4):
+                out["guide"] += [ring[i], ring[(i + 1) % 4]]
+        return out
+
     def _grid_lines(self) -> list:
         """The picked grid round the mouse (Blender units, point pairs): shown while a face's grid is on."""
         if self.plane is None or self.marker is None or self.stage != "HOVER":
@@ -549,12 +653,16 @@ class HL_OT_draw_brush(bpy.types.Operator):
         self.sticky = self.mode                    # (add or carve until C changes it; Ctrl carves one shape)
         self.plane = None
         self.ou = self.ov = 0.0
+        self.mouse_px = (0, 0)
+        _draw["error"] = None
         self._start_over()
         self.n, self.u, self.v = Vector((0, 0, 1)), Vector((1, 0, 0)), Vector((0, 1, 0))
         self.p0, self.d0 = Vector((0, 0, 0)), 0.0
         _draw["op"] = self
         if _draw["handler"] is None:
             _draw["handler"] = bpy.types.SpaceView3D.draw_handler_add(_draw_overlay, (), "WINDOW", "POST_VIEW")
+        if _draw["text"] is None:
+            _draw["text"] = bpy.types.SpaceView3D.draw_handler_add(_draw_text, (), "WINDOW", "POST_PIXEL")
         context.window_manager.modal_handler_add(self)
         self._status(context)
         return {"RUNNING_MODAL"}
@@ -567,6 +675,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
         self.hit_obj, self.hit_index = None, -1
         self.marker = None
         self.level_from = None
+        self.guide = None
 
     def _status(self, context):
         if context.area is None:
@@ -595,9 +704,10 @@ class HL_OT_draw_brush(bpy.types.Operator):
 
     def _end(self, context):
         _draw["op"] = None
-        if _draw["handler"] is not None:
-            bpy.types.SpaceView3D.draw_handler_remove(_draw["handler"], "WINDOW")
-            _draw["handler"] = None
+        for key in ("handler", "text"):
+            if _draw[key] is not None:
+                bpy.types.SpaceView3D.draw_handler_remove(_draw[key], "WINDOW")
+                _draw[key] = None
         if context.area is not None:
             context.area.header_text_set(None)
             context.area.tag_redraw()
@@ -616,6 +726,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
 
     def _modal(self, context, event):
         snap = not event.shift                     # (Shift: off the grid)
+        self.mouse_px = (event.mouse_x, event.mouse_y)
         if context.area is None:                       # (its view was closed)
             self._end(context)
             return {"CANCELLED"}
@@ -723,11 +834,16 @@ class HL_OT_draw_brush(bpy.types.Operator):
             den = 1.0 - b * b
             got = self._height_from(context, event) if event.ctrl else None
             self.level_from = None
+            self.guide = None
             if got is not None:                        # (Ctrl: as high as what the mouse is on)
                 self.h, self.level_from = got
             elif abs(den) > 0.003:                     # (looking nearly straight along it, the mouse says nothing)
                 t = (e - b * dd) / den
-                self.h = max(-MAX_HEIGHT, min(MAX_HEIGHT, _snap(t * self.upm, self.grid, snap)))
+                self.guide = self._guide_for(t * self.upm) if snap else None
+                if self.guide is not None:             # (a height the game cares about: exactly it)
+                    self.h = self.guide[1]
+                else:
+                    self.h = max(-MAX_HEIGHT, min(MAX_HEIGHT, _snap(t * self.upm, self.grid, snap)))
             if click and self.h != 0.0:
                 return self._place(context)
         self._status(context)
@@ -850,6 +966,16 @@ def _draw_overlay():
         if not pts and op.marker is not None:
             m, s = op.marker, 4.0 / op.upm
             pts = [tuple(m + op.u * s), tuple(m - op.u * s), tuple(m + op.v * s), tuple(m - op.v * s)]
+        extra = op._overlay(bpy.context.region_data)
+        for key, rgba, width in (("ruler", (0.92, 0.92, 0.92, 0.9), 1.0), ("guide", (0.35, 0.66, 1.0, 1.0), 2.0)):
+            if extra[key]:
+                gpu.state.blend_set("ALPHA")
+                gpu.state.line_width_set(width)
+                shader.bind()
+                shader.uniform_float("color", rgba)
+                batch_for_shader(shader, "LINES", {"pos": [tuple(q) for q in extra[key]]}).draw(shader)
+                gpu.state.blend_set("NONE")
+        gpu.state.line_width_set(2.0)
         grid = op._grid_lines()
         if grid:
             gpu.state.blend_set("ALPHA")
@@ -871,8 +997,42 @@ def _draw_overlay():
             shader.uniform_float("color", (1.0, 0.85, 0.2, 1.0))
             batch_for_shader(shader, "LINES", {"pos": mark}).draw(shader)
         gpu.state.line_width_set(1.0)
-    except Exception:            # (never an error out of the viewport's drawing)
-        pass
+    except Exception as ex:      # (never an error out of the viewport's drawing)
+        _draw["error"] = repr(ex)
+
+
+def _draw_text():
+    """The ruler's numbers, the footprint's sizes and a named height's name by the mouse (drawn in pixels)."""
+    op = _draw["op"]
+    if op is None:
+        return
+    try:
+        region, rv3d = bpy.context.region, bpy.context.region_data
+        if region is None or rv3d is None:
+            return
+        scale = bpy.context.preferences.system.ui_scale
+        size = 12.0 * scale
+        blf.size(0, size)
+        blf.enable(0, blf.SHADOW)
+        blf.shadow(0, 3, 0.0, 0.0, 0.0, 0.9)
+        blf.shadow_offset(0, 1, -1)
+        for point, text, rgba in op._overlay(rv3d)["labels"]:
+            xy = view3d_utils.location_3d_to_region_2d(region, rv3d, point)
+            if xy is None:
+                continue
+            w, h = blf.dimensions(0, text)
+            blf.position(0, xy.x - w / 2, xy.y - h / 2, 0)
+            blf.color(0, *rgba)
+            blf.draw(0, text)
+        if op.stage == "HEIGHT" and op.guide is not None and region == op.region:
+            name, value = op.guide
+            blf.size(0, 13.0 * scale)
+            blf.position(0, op.mouse_px[0] - region.x + 18 * scale, op.mouse_px[1] - region.y + 14 * scale, 0)
+            blf.color(0, 0.55, 0.78, 1.0, 1.0)
+            blf.draw(0, f"{name} {value:g}")
+        blf.disable(0, blf.SHADOW)
+    except Exception as ex:
+        _draw["error"] = repr(ex)
 
 
 class HL_PT_blockout(bpy.types.Panel):
@@ -905,6 +1065,9 @@ class HL_PT_blockout(bpy.types.Panel):
         row = layout.row(align=True)
         row.prop(s, "grid")
         row.prop(s, "keep_drawing", text="", icon="FILE_REFRESH")
+        row = layout.row(align=True)
+        row.prop(s, "show_ruler", toggle=True)
+        row.prop(s, "snap_guides", toggle=True)
         row = layout.row(align=True)
         row.operator("hammerless.blockout_player", text="Player", icon="USER").crouched = False
         row.operator("hammerless.blockout_player", text="Crouched").crouched = True
@@ -968,9 +1131,10 @@ def register():
 
 
 def unregister():
-    if _draw["handler"] is not None:
-        bpy.types.SpaceView3D.draw_handler_remove(_draw["handler"], "WINDOW")
-        _draw["handler"] = None
+    for key in ("handler", "text"):
+        if _draw[key] is not None:
+            bpy.types.SpaceView3D.draw_handler_remove(_draw[key], "WINDOW")
+            _draw[key] = None
     if hasattr(bpy.types.Scene, "hl_blockout"):
         del bpy.types.Scene.hl_blockout
     for c in reversed(CLASSES):

@@ -329,6 +329,55 @@ steps += [remember, g("MOUSEMOVE", "NOTHING", *IN), mode_is("ADD", "without Ctrl
           lambda: ev("ONE", "PRESS", *spot(*IN)), lambda: ev("ONE", "RELEASE", *spot(*IN))]
 
 
+# ---- the ruler, and the heights the game cares about
+PNG = sys.argv[sys.argv.index("--") + 1] if "--" in sys.argv and len(sys.argv) > sys.argv.index("--") + 1 else ""
+RX, RY = -480, 100
+
+
+def guide_is(height, name, what):
+    def go():
+        o = op()
+        got = o.guide[0] if o.guide else None
+        ok = o.stage == "HEIGHT" and abs(o.h - height) < 1e-3 and (got == name)
+        check(ok, f"{what} (height {o.h:g}, named {got})")
+    return go
+
+
+def ruler_shows():
+    win, area, region = view()
+    extra = op()._overlay(area.spaces.active.region_3d)
+    texts = [t for _p, t, _c in extra["labels"]]
+    print("GRID      the ruler's numbers:", texts)
+    check(len(extra["ruler"]) >= 2 * 9 and "71" in texts and "64" in texts and "32" in texts,
+          "the ruler has a tick per grid step, numbers every fourth, and the height at its top")
+    check(len(extra["guide"]) == 8, "a named height shows as a line round the shape")
+    check(texts.count("64") >= 2, "the footprint's two sizes are written on its edges")
+    area.tag_redraw()
+
+
+def shot():
+    check(drawbrush._draw["error"] is None, f"the overlay draws with no error ({drawbrush._draw['error']})")
+    if PNG:
+        win, area, region = view()
+        with bpy.context.temp_override(window=win, area=area, region=region):
+            bpy.ops.screen.screenshot(filepath=PNG)
+
+
+def no_guides():
+    bpy.context.scene.hl_blockout.snap_guides = False
+
+
+steps += block(RX, RY, 0, h=19)[:9] + [guide_is(18, "Step up", "a height near a step's is taken as the step")]
+steps += [g("MOUSEMOVE", "NOTHING", RX + 32, RY + 32, 30),
+          lambda: check(op().guide is None and abs(op().h - 32) < 1e-3, f"away from them the grid as usual ({op().h:g})"),
+          g("MOUSEMOVE", "NOTHING", RX + 32, RY + 32, 70), guide_is(71, "Player", "near the player's height: the player's"),
+          ruler_shows, lambda: None, shot, no_guides,
+          g("MOUSEMOVE", "NOTHING", RX + 32, RY + 32, 71),
+          lambda: check(op().guide is None and abs(op().h - 72) < 1e-3, f"Snap to Heights off: the grid only ({op().h:g})"),
+          lambda: setattr(bpy.context.scene.hl_blockout, "snap_guides", True),
+          lambda: ev("RIGHTMOUSE", "PRESS", 0.5, 0.5), lambda: ev("RIGHTMOUSE", "RELEASE", 0.5, 0.5)]
+
+
 def finish():
     check(op() is not None, "the tool is still on at the end")
     print("GRID", "FAILED: " + "; ".join(fails) if fails else "OK")

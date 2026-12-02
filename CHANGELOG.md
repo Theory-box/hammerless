@@ -6,6 +6,7 @@
 - **Blockout: Ctrl snaps to the brush you point at.** Hold Ctrl at any step of drawing a shape. At the first click and while drawing the footprint: on a corner of another brush the shape's corner goes to it; near an edge it lines up across the edge and still follows the mouse along it; on a face it sits flush with the face. While setting the height: near the top edge of a wall gives that wall's height, on a floor or a top face gives that level. A yellow mark shows the point taken.
 - **Blockout: Shift draws off the grid** (this was Ctrl).
 - **Blockout: Ctrl held at a block's first click carves it.** The marker turns red while Ctrl is down; click, let go of Ctrl, and that block is cut out of the brushes it touches. The next shape is added as usual. Blocks only: the other shapes are still carved with `C`. For the other shapes, Ctrl at the first click snaps the starting corner.
+- **Blockout: a ruler and named heights while drawing.** The footprint's length and width are written on its edges. While the height is set, a ruler stands on the shape's nearest corner (a tick per grid step, numbered every fourth, the height at its top). A height close to one the game cares about is taken exactly, with a blue line round the shape and its name by the mouse: Step up 18, Window sill 40, Crouched player 55, Jump onto 64, Player 71, Window top 88, Door 104 (from the Sizes and Player settings). Ruler and Snap to Heights can each be turned off in the Blockout panel; Shift also skips the named heights.
 
 ## 0.20.41 (test release, 2026-11-30)
 
