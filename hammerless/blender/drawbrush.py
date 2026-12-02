@@ -118,7 +118,7 @@ class HL_BlockoutSettings(bpy.types.PropertyGroup):
     show_ruler: BoolProperty(name="Ruler", default=True,
                              description="While drawing, show the footprint's sizes on its edges and a ruler up "
                                          "the shape's nearest corner")
-    show_grid: BoolProperty(name="Grid on Blockouts", default=False,
+    show_grid: BoolProperty(name="Grid on Blockouts", default=True,
                             description="While the tool is on, show its grid on every blockout object, like a grid "
                                         "texture (O while drawing). A faint line per grid step, a strong one every "
                                         "64 units; on the face under the mouse, numbers count from its bottom left")
@@ -753,6 +753,15 @@ class HL_OT_draw_brush(bpy.types.Operator):
         d = self._drawn(preview=True)
         if d is None:
             return []
+        if self.stage in ("LINE", "WIDTH") and not self._upright():
+            # (flat on the surface until its height is drawn: the line, then the footprint's outline)
+            bd = self._bounds()
+            if bd is None or (bd[3] - bd[2]) < 1e-6:
+                return self._line()
+            base = self.n * self.d0
+            pts = [(self.u * a + self.v * b + base) / self.upm
+                   for a, b in ((bd[0], bd[2]), (bd[1], bd[2]), (bd[1], bd[3]), (bd[0], bd[3]))]
+            return [tuple(q) for i in range(4) for q in (pts[i], pts[(i + 1) % 4])]
         pieces = d.pieces() if d.ready() else []
         if not pieces:
             return self._line() if self.stage in ("LINE", "WIDTH") else []
