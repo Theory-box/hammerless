@@ -5,6 +5,7 @@
 - **Blockout: Arch is now only the round top of an opening.** It used to be a whole wall with an arched doorway in it. Now it is the curved piece alone, as long and as tall as you draw it, so it goes over a doorway of any size. New setting Arch Crown: solid left above the top of the opening (0 by default).
 - **Blockout: Ctrl snaps to the brush you point at.** Hold Ctrl at any step of drawing a shape. At the first click and while drawing the footprint: on a corner of another brush the shape's corner goes to it; near an edge it lines up across the edge and still follows the mouse along it; on a face it sits flush with the face. While setting the height: near the top edge of a wall gives that wall's height, on a floor or a top face gives that level. A yellow mark shows the point taken.
 - **Blockout: Shift draws off the grid** (this was Ctrl).
+- **Blockout: Ctrl held at a block's first click carves it.** The marker turns red while Ctrl is down; click, let go of Ctrl, and that block is cut out of the brushes it touches. The next shape is added as usual. Blocks only: the other shapes are still carved with `C`. For the other shapes, Ctrl at the first click snaps the starting corner.
 
 ## 0.20.41 (test release, 2026-11-30)
 

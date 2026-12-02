@@ -6,7 +6,7 @@ until Esc.
 
 Keys: click = start, move + click = the footprint, move + click = the height. 1-0 or Tab = the shape; C = add / carve;
 F = flip (stairs and ramps climb the other way, a wall's thickness goes to its other side); R = turn a quarter;
-[ ] = grid size; Shift = off the grid; right mouse or Backspace = drop the shape being drawn; Esc = leave the tool.
+[ ] = grid size; Shift = off the grid; Ctrl held at a block's first click = carve it (it shows red; blocks only); right mouse or Backspace = drop the shape being drawn; Esc = leave the tool.
 Alt+click a face = draw on that face's grid from then on (its plane, carried on past its edges, lined up with its
 longest edge and one of its corners), whatever is under the mouse; Alt+right click = back to the surface under the
 mouse and the world's grid.
@@ -528,6 +528,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
         if running is not None:                        # (already on: its shape and mode change, no second tool)
             try:
                 running.shape, running.mode = self.shape, self.mode
+                running.sticky = self.mode
                 running._start_over()
                 running._status(context)
                 return {"CANCELLED"}
@@ -545,6 +546,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
         self.keep = self.settings.keep_drawing if self.settings is not None else False
         self.flip = self.turn = False
         self.made = 0
+        self.sticky = self.mode                    # (add or carve until C changes it; Ctrl carves one shape)
         self.plane = None
         self.ou = self.ov = 0.0
         self._start_over()
@@ -559,6 +561,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
 
     def _start_over(self):
         self.stage = "HOVER"
+        self.mode = self.sticky
         self.a0 = self.b0 = self.a1 = self.b1 = None
         self.h = 0.0
         self.hit_obj, self.hit_index = None, -1
@@ -587,7 +590,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
                 else ": click to place   Ctrl: the height of what the mouse is on")
         context.area.header_text_set(
             f"{text}   |   grid {self.grid} [ ]   1-0 / Tab: shape   C: add / carve   F: flip   R: turn   "
-            "Ctrl: snap to brushes   Shift: off the grid   Alt+click: grid from a face   Ctrl+Z: undo   right mouse: drop   Esc: done")
+            "Ctrl at a block's first click: carve, after it: snap to brushes   Shift: off the grid   Alt+click: grid from a face   Ctrl+Z: undo   right mouse: drop   Esc: done")
         context.area.tag_redraw()
 
     def _end(self, context):
@@ -657,7 +660,8 @@ class HL_OT_draw_brush(bpy.types.Operator):
             elif event.type == "TAB":
                 self.shape = SHAPE_KEYS[(SHAPE_KEYS.index(self.shape) + (-1 if event.shift else 1)) % len(SHAPE_KEYS)]
             elif event.type == "C":
-                self.mode = "CARVE" if self.mode == "ADD" else "ADD"
+                now = self.sticky if self.stage == "HOVER" else self.mode
+                self.sticky = self.mode = "CARVE" if now == "ADD" else "ADD"
                 if self.stage == "HEIGHT":
                     self.h = -self.h
             elif event.type == "F":
@@ -666,6 +670,9 @@ class HL_OT_draw_brush(bpy.types.Operator):
                 self.turn = not self.turn
         self.sz = sizes(context.scene)                 # (a size changed in the panel shows at once)
         if self.stage == "HOVER":
+            # (Ctrl held when a block is started: that block is carved, whatever C says; let go afterwards.
+            # Blocks only: the other shapes are carved with C)
+            self.mode = "CARVE" if self.sticky == "CARVE" or (event.ctrl and self.shape == "BLOCK") else "ADD"
             got = self._hover(context, event)
             self.marker = None
             if got is not None:
@@ -892,7 +899,8 @@ class HL_PT_blockout(bpy.types.Panel):
         col.label(text="1-0 shape, C carve, F flip, R turn, Esc done")
         col.label(text="Alt+click a face: draw on its grid")
         col.label(text="Alt+right click: back to normal")
-        col.label(text="Ctrl: snap to the brush you point at")
+        col.label(text="Ctrl at a block's first click: carve it")
+        col.label(text="Ctrl after it: snap to the brush you point at")
         col.label(text="Shift: off the grid")
         row = layout.row(align=True)
         row.prop(s, "grid")

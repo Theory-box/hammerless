@@ -297,6 +297,38 @@ steps += [ctrl_at(*NEAR, "LEFT_CTRL", "PRESS"), ctrl_at(*NEAR), ctrl_at(*NEAR, "
           lambda: ev("RIGHTMOUSE", "PRESS", 0.5, 0.5), lambda: ev("RIGHTMOUSE", "RELEASE", 0.5, 0.5)]
 
 
+# ---- Ctrl held at the first click: that shape is carved (red), Ctrl let go afterwards; the next one is added
+def mode_is(want, what):
+    def go():
+        check(op().mode == want, f"{what} (mode {op().mode})")
+    return go
+
+
+def after_ctrl_carve():
+    sq = bpy.data.objects["Square"]
+    made = [o for o in bpy.data.objects if o.name not in state["seen"]]
+    print("GRID      the square's corners after carving:", len(sq.data.vertices))
+    check(len(sq.data.vertices) > 8 and not made, "the shape was cut out of the brush, nothing was added")
+    check(op().mode == "ADD" and op().stage == "HOVER", "the next shape is added again")
+
+
+IN = (X0 + 24, Y0 + 24, 96)
+OUT = (X0 + 48, Y0 + 48, 96)
+DEEP = (X0 + 36, Y0 + 36, 64)
+steps += [remember, g("MOUSEMOVE", "NOTHING", *IN), mode_is("ADD", "without Ctrl a shape is added"),
+          ctrl_at(*IN, "LEFT_CTRL", "PRESS"), mode_is("CARVE", "Ctrl held before the first click: carve"),
+          ctrl_at(*IN, "LEFTMOUSE", "PRESS"), ctrl_at(*IN, "LEFTMOUSE", "RELEASE"),
+          lambda: ev("LEFT_CTRL", "RELEASE", *spot(*IN)), g("MOUSEMOVE", "NOTHING", *OUT),
+          mode_is("CARVE", "Ctrl let go after the first click: still carving this shape"),
+          g("LEFTMOUSE", "PRESS", *OUT), g("LEFTMOUSE", "RELEASE", *OUT), g("MOUSEMOVE", "NOTHING", *DEEP),
+          g("LEFTMOUSE", "PRESS", *DEEP), g("LEFTMOUSE", "RELEASE", *DEEP), g("MOUSEMOVE", "NOTHING", *DEEP),
+          after_ctrl_carve,
+          lambda: ev("SEVEN", "PRESS", *spot(*IN)), lambda: ev("SEVEN", "RELEASE", *spot(*IN)),
+          ctrl_at(*IN, "LEFT_CTRL", "PRESS"), mode_is("ADD", "Ctrl with another shape (stairs) does not carve"),
+          lambda: ev("LEFT_CTRL", "RELEASE", *spot(*IN)),
+          lambda: ev("ONE", "PRESS", *spot(*IN)), lambda: ev("ONE", "RELEASE", *spot(*IN))]
+
+
 def finish():
     check(op() is not None, "the tool is still on at the end")
     print("GRID", "FAILED: " + "; ".join(fails) if fails else "OK")
