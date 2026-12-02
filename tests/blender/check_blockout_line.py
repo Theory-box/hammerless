@@ -187,7 +187,7 @@ def stairs():
     check(min(q.y for q in pts) > -64.05 and max(q.y for q in pts) < 0.05, "they are as wide as drawn")
 
 
-steps += key("SEVEN") + click(-200, -64) + click(-136, -64) + click(-136, 0) + click(-168, -32, 64) + [stairs, remember]
+steps += key("SIX") + click(-200, -64) + click(-136, -64) + click(-136, 0) + click(-168, -32, 64) + [stairs, remember]
 
 # ---- a wall: a line at an angle, then straight to its height (its thickness is Wall Thickness)
 
@@ -199,10 +199,11 @@ def wall():
         return
     thick = bpy.context.scene.hl_blockout.wall_thickness
     want = math.hypot(96, 48) * thick * 96
-    check(abs(volume(b) - want) < 2.0, f"a wall along a slanted line, Wall Thickness thick ({volume(b):.0f}, {want:.0f})")
+    check(volume(b) < want - 2.0 and volume(b) > want * 0.3,
+          f"a doorway along a slanted line, Wall Thickness thick ({volume(b):.0f} of {want:.0f})")
 
 
-steps += key("TWO") + click(-200, -200) + click(-104, -152) + stage("HEIGHT", "a wall has no width step")
+steps += key("THREE") + click(-200, -200) + click(-104, -152) + stage("HEIGHT", "a doorway has no width step")
 steps += click(-152, -176, 96) + [wall, remember]
 
 # ---- an arch on the wall's face (y = 200): its top edge from x -32 to 32 at z 104, down to 80, through the wall

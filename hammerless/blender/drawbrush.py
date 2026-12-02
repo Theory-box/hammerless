@@ -11,7 +11,7 @@ third how deep it goes (it starts as deep as the wall is thick).
 M, C, H, B, D, E = change a shape already there (blockedit.py): move a side, edge or corner, cut along a line,
 hollow, bevel an edge, duplicate, extrude a face. Esc in one of those = back to drawing.
 
-Keys: click = start, move + click = the line, move + click = the width, move + click = the height. 1-0 or Tab = the shape;
+Keys: click = start, move + click = the line, move + click = the width, move + click = the height. 1-9 or Tab = the shape;
 F = flip (stairs and ramps climb the other way, a wall's thickness goes to its other side; they climb from the
 line's first point to its second);
 [ ] = grid size; Shift = off the grid; Ctrl held at a block's first click = carve it (it shows red; blocks only); right mouse or Backspace = drop the shape being drawn; Esc = leave the tool.
@@ -177,8 +177,9 @@ class Drawn:
     """A shape as drawn: the surface's frame (n, u, v, and d0 along n, game units), the drag from (a0, b0) to
     (a1, b1) along u, v, the height h (below the surface when negative), and how it is turned."""
     def __init__(self, shape, n, u, v, d0, a0, b0, a1, b1, h, upm, sz=None, flip=False, turn=False, lined=False,
-                 own_width=False):
+                 own_width=False, poly=None):
         self.shape, self.n, self.u, self.v, self.d0 = shape, n, u, v, d0
+        self.poly = poly                               # (a Polygon's corners, (a, b) along u, v)
         self.a0, self.b0, self.a1, self.b1, self.h, self.upm = a0, b0, a1, b1, h, upm
         self.sz, self.flip, self.turn = sz or bs.Sizes(), flip, turn
         # lined: the shape runs along u whatever its width (it was drawn as a line along u, then a width)
@@ -190,6 +191,10 @@ class Drawn:
         surface's frame (a, b, c)."""
         da, db = self.a1 - self.a0, self.b1 - self.b0
         sign = lambda x: -1.0 if x < 0 else 1.0
+        if self.shape == "POLYGON":                    # (its corners are in the frame already: only its sizes)
+            pts = self.poly or [(0.0, 0.0)]
+            return (max(q[0] for q in pts) - min(q[0] for q in pts), max(q[1] for q in pts) - min(q[1] for q in pts),
+                    abs(self.h), lambda q: q)
         if self.shape in bs.DIRECTED:
             run_a = True if self.lined else (abs(da) >= abs(db)) != self.turn
             d_run, d_oth = (da, db) if run_a else (db, da)
@@ -227,6 +232,12 @@ class Drawn:
         L, W, H, to_frame = self.layout()
         if self.shape not in bs.NO_HEIGHT and H <= 0:
             return []
+        if self.shape == "POLYGON":
+            if not self.poly or not bs.can_close(self.poly):
+                return []
+            lo = min(0.0, self.h)
+            prism = bs.Prism(2, bs.tidy(self.poly), lo, lo + H)
+            return [([self.u * a + self.v * b + self.n * (self.d0 + c) for a, b, c in prism.points()], prism.faces())]
         out = []
         for p in bs.build(self.shape, L, W, H, self.sz):
             pts = []
@@ -335,7 +346,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
     bl_idname = "hammerless.draw_brush"
     bl_label = "Draw Shape"
     bl_description = ("Draw a blockout shape made of convex brushes: click a surface, move and click for its length (a line "
-                      "at any angle), then its width, then its height. 1-0 / Tab: the shape; F: flip; [ ]: grid; "
+                      "at any angle), then its width, then its height. 1-9 / Tab: the shape; F: flip; [ ]: grid; "
                       "Ctrl: snap to the brush under the mouse; Shift: off the grid; Alt+click a face: draw on its grid (Alt+click empty space: back to normal); Ctrl / Shift / Alt + right click: delete / hide a brush / show all; "
                       "right mouse: drop the shape; Esc: leave the tool")
     bl_options = {"REGISTER", "UNDO"}
@@ -590,6 +601,9 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
 
     def _bounds(self):
         """(a0, a1, b0, b1) round the shape drawn so far, along u and v (game units), or None."""
+        if self.stage == "POLY":
+            pts = self._poly_now()
+            return (min(q[0] for q in pts), max(q[0] for q in pts), min(q[1] for q in pts), max(q[1] for q in pts))
         d = self._drawn(preview=True)
         if d is None:
             return None
@@ -746,7 +760,68 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             return Drawn("ARCH", self.v * -way, self.u, self.n, -way * self.b1, self.a0, self.d0, self.a1,
                          self.d0 + h, abs(drop), self.upm, self.sz, lined=True, own_width=True)
         return Drawn(self.shape, self.n, self.u, self.v, self.d0, self.a0, self.b0, self.a1, self.b1, h,
-                     self.upm, self.sz, self.flip, lined=True)
+                     self.upm, self.sz, self.flip, lined=True, poly=self.poly if self.shape == "POLYGON" else None)
+
+    # ------------------------------------------------------------ a polygon: a click per corner
+    def _poly_now(self) -> list:
+        """The corners clicked so far and the one under the mouse (when it is a new one)."""
+        pts = list(self.poly or [])
+        if self.cand is not None and not self.closing:
+            pts.append(self.cand)
+        return pts
+
+    def _poly_move(self, context, event, snap: bool) -> None:
+        """The next corner follows the mouse. Near the first corner it is the first corner (a click there closes
+        the outline). self.bad: the corner would make the outline concave, so a click does nothing."""
+        p = self._to_plane(context, event)
+        got = self._foot_from(context, event, snap) if event.ctrl else None
+        self.level_from = None
+        if got is not None:                            # (Ctrl: the corner goes to what the mouse is on)
+            self.cand, self.level_from = (got[0], got[1]), got[2]
+        elif p is not None:
+            self.cand = self._coords(p, snap)
+        if self.cand is None:
+            return
+        first = self.poly[0]
+        at = view3d_utils.location_3d_to_region_2d(
+            self.region, self.rv3d, (self.u * first[0] + self.v * first[1] + self.n * self.d0) / self.upm)
+        near = at is not None and len(self.poly) >= 3 and (at - Vector(self._mouse(event))).length <= SNAP_PIXELS
+        same = max(abs(self.cand[0] - first[0]), abs(self.cand[1] - first[1])) <= 1e-4
+        self.closing = (near or same) and len(self.poly) >= 2
+        if self.closing:
+            self.cand = first
+            self.bad = not bs.can_close(self.poly)
+        else:
+            self.bad = not bs.convex_ok(self.poly + [self.cand])
+
+    def _poly_click(self, context) -> None:
+        if self.bad or self.cand is None:
+            return                                     # (concave, or nothing to close yet: the click does nothing)
+        if self.closing:
+            self._poly_close(context)
+        else:
+            self.poly.append(self.cand)
+
+    def _poly_close(self, context) -> bool:
+        """The outline is done (the first corner clicked, or Enter): on to its height."""
+        if not bs.can_close(self.poly):
+            return False
+        self.poly = bs.tidy(self.poly)
+        self.a0, self.a1 = min(q[0] for q in self.poly), max(q[0] for q in self.poly)
+        self.b0, self.b1 = min(q[1] for q in self.poly), max(q[1] for q in self.poly)
+        self.cand, self.closing, self.bad = None, False, False
+        self._first_height(context)
+        return True
+
+    def _poly_edges(self) -> list:
+        """The outline so far, flat on the surface (Blender units, point pairs): the corners clicked, the line to
+        the mouse, and the line that would close it."""
+        base = self.n * self.d0
+        pts = [tuple((self.u * a + self.v * b + base) / self.upm) for a, b in self._poly_now()]
+        out = [q for i in range(len(pts) - 1) for q in (pts[i], pts[i + 1])]
+        if len(pts) >= 3:
+            out += [pts[-1], pts[0]]
+        return out
 
     def _line(self) -> list:
         """The line drawn so far, and its width (Blender units, point pairs)."""
@@ -759,6 +834,8 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
 
     def _edges(self):
         """The lines of the shape drawn so far (Blender units), as point pairs."""
+        if self.stage == "POLY":
+            return self._poly_edges()
         d = self._drawn(preview=True)
         if d is None:
             return []
@@ -845,6 +922,9 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         self.angle = 0.0
         self.through = None
         self.hold_px = (0, 0)
+        self.poly = None                               # (a Polygon's corners so far, (a, b) on the surface's grid)
+        self.cand = None                               # (the corner under the mouse)
+        self.closing = self.bad = False
         self._edit_reset()
 
     def _status(self, context):
@@ -866,6 +946,18 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                                                              if self.plane is not None else "a surface")
             if self.shape == "ARCH" and self.marker is not None and self._upright():
                 text = f"{what} in a wall: click one end of its top edge"
+        elif self.stage == "POLY":
+            last = self.poly[-1]
+            side = math.hypot(self.cand[0] - last[0], self.cand[1] - last[1]) if self.cand is not None else 0.0
+            if self.bad and self.closing:
+                text = f"{what}: it has no area yet, click another corner first"
+            elif self.bad:
+                text = f"{what}: a corner there would make it concave (or cross itself), so it can't go there"
+            elif self.closing:
+                text = f"{what}, {len(self.poly)} corners: click to close it, then set the height"
+            else:
+                text = (f"{what}, {len(self.poly)} corner{'s' if len(self.poly) != 1 else ''}, this side {side:g}: "
+                        "click the next corner; the first corner or Enter closes it; Backspace: a corner back") + taken
         elif self.stage == "LINE":
             length = self.a1 - self.a0
             off = abs(self.angle / 90.0 - round(self.angle / 90.0)) > 1e-6
@@ -887,11 +979,11 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             reach = {"step": "the player walks up it", "jump": "the player jumps onto it",
                      "wall": "too tall to get onto"}[bs.reach(self.h, self.sz)]
             text = f"{what} {d.size_text()}" + (f" ({reach})" if self.mode == "ADD" and self.shape in (
-                "BLOCK", "CYLINDER", "FLOOR") else "") + (
+                "BLOCK", "CYLINDER", "FLOOR", "POLYGON") else "") + (
                 ": click to place (height taken from under the mouse)" if self.level_from is not None
                 else ": click to place   Ctrl: the height of what the mouse is on")
         context.area.header_text_set(
-            f"{text}   |   grid {self.grid} [ ]   1-0 / Tab: shape   F: flip   M C H B D E: move, cut, hollow, bevel, duplicate, extrude   "
+            f"{text}   |   grid {self.grid} [ ]   1-9 / Tab: shape   F: flip   M C H B D E: move, cut, hollow, bevel, duplicate, extrude   "
             "O: grid on blockouts   Ctrl at a block's first click: carve, after it: snap to brushes   Shift: off the grid   Alt+click: grid from a face   Ctrl+Z: undo   right mouse: drop   Esc: done")
         context.area.tag_redraw()
 
@@ -962,7 +1054,14 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                 self._status(context)
             return {"RUNNING_MODAL"}
         if event.value == "PRESS":
-            if event.type in ("RIGHTMOUSE", "BACK_SPACE"):
+            if event.type == "BACK_SPACE" and self.stage == "POLY" and len(self.poly) > 1:
+                self.poly.pop()                        # (a polygon: a corner back)
+                self._poly_move(context, event, snap)
+            elif event.type in ("RET", "NUMPAD_ENTER") and self.stage == "POLY":
+                if self._poly_close(context):          # (Enter: the outline is closed as it is)
+                    self._status(context)
+                    return {"RUNNING_MODAL"}
+            elif event.type in ("RIGHTMOUSE", "BACK_SPACE"):
                 if self.stage == "HOVER" and event.type == "RIGHTMOUSE":
                     if self.tool == "DRAW":
                         self._end(context)
@@ -978,11 +1077,11 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             elif event.type in NUMBER_KEYS and self.tool != "DRAW":
                 self._edit_number(NUMBER_KEYS.index(event.type))       # (Move: 1 corner, 2 edge, 3 side)
             elif event.type in NUMBER_KEYS and NUMBER_KEYS.index(event.type) < len(SHAPE_KEYS):
-                self.shape = SHAPE_KEYS[NUMBER_KEYS.index(event.type)]
+                self._shape_to(SHAPE_KEYS[NUMBER_KEYS.index(event.type)])
             elif event.type in blockedit.TOOLS and not event.ctrl and not event.alt:
                 self._edit_key(event.type)
             elif event.type == "TAB" and self.tool == "DRAW":
-                self.shape = SHAPE_KEYS[(SHAPE_KEYS.index(self.shape) + (-1 if event.shift else 1)) % len(SHAPE_KEYS)]
+                self._shape_to(SHAPE_KEYS[(SHAPE_KEYS.index(self.shape) + (-1 if event.shift else 1)) % len(SHAPE_KEYS)])
             elif event.type == "O" and self.settings is not None:
                 self.settings.show_grid = not self.settings.show_grid
                 blockgrid.touch()
@@ -999,7 +1098,8 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         if self.stage == "HOVER":
             # (Ctrl held when a block is started: that block is carved; let go afterwards.
             # Blocks only: the other shapes are carved by starting the tool from the panel's Carve)
-            self.mode = "CARVE" if self.sticky == "CARVE" or (event.ctrl and self.shape == "BLOCK") else "ADD"
+            self.mode = "CARVE" if self.sticky == "CARVE" or (
+                event.ctrl and self.shape in ("BLOCK", "POLYGON")) else "ADD"
             got = self._hover(context, event)
             self.marker = None
             self.face_box = None
@@ -1030,6 +1130,12 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                     self.a0, self.b0 = a, b
                     self.a1, self.b1 = a, b
                     self.stage = "LINE"
+                    if self.shape == "POLYGON":        # (a click per corner, on this surface's grid)
+                        self.stage, self.poly, self.cand = "POLY", [(a, b)], None
+        elif self.stage == "POLY":
+            self._poly_move(context, event, snap)
+            if click:
+                self._poly_click(context)
         elif self.stage == "LINE":
             # (the line's other end: any point of the surface's grid, so the line is at any angle)
             self.u, self.v, self.ou, self.ov = self.base[0].copy(), self.base[1].copy(), self.base[2], self.base[3]
@@ -1097,6 +1203,14 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                 return self._place(context)
         self._status(context)
         return {"RUNNING_MODAL"}
+
+    def _shape_to(self, shape: str) -> None:
+        """Another shape. One being drawn carries on as the new shape, except to or from a polygon (its corners are
+        not a line and a width): that starts over."""
+        if shape != self.shape and self.stage != "HOVER" and "POLYGON" in (shape, self.shape):
+            self.shape = shape
+            self._start_over()
+        self.shape = shape
 
     def _undo(self, context, redo: bool):
         """Ctrl+Z / Ctrl+Shift+Z while the tool is on. A shape being drawn is dropped; otherwise Blender's own
@@ -1237,6 +1351,8 @@ def _draw_overlay():
             blockgrid.draw(op.upm, op.grid)
         shader = gpu.shader.from_builtin("UNIFORM_COLOR")
         colour = (1.0, 0.35, 0.25, 1.0) if op.mode == "CARVE" else (0.3, 1.0, 0.45, 1.0)
+        if op.stage == "POLY" and op.bad:              # (a corner there is not allowed: the outline goes red)
+            colour = (1.0, 0.1, 0.1, 1.0)
         gpu.state.line_width_set(2.0)
         gpu.state.depth_test_set("NONE")
         pts = op._edges() if op.stage != "HOVER" else []
@@ -1348,7 +1464,7 @@ class HL_PT_blockout(bpy.types.Panel):
         col.label(text="Click, click: a line at any angle")
         col.label(text="Then its width, then its height")
         col.label(text="Arch on a wall: its top edge, down, through")
-        col.label(text="1-0 shape, F flip, Esc done")
+        col.label(text="1-9 shape, F flip, Esc done")
         col.label(text="Ctrl+right click: delete a brush")
         col.label(text="Shift+right click: hide it, Alt+: show all")
         col.label(text="M move (1 corner, 2 edge, 3 side), C cut")

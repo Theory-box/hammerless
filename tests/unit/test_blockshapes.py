@@ -136,5 +136,25 @@ class Shapes(unittest.TestCase):
         self.assertTrue(all(0 <= i < len(verts) for f in faces for i in f))
 
 
+class Polygon(unittest.TestCase):
+    def test_convex_rule(self):
+        ok = bs.convex_ok
+        self.assertTrue(ok([(0, 0), (8, 0)]) and ok([(0, 0), (8, 0), (16, 0)]) and ok([(0, 0), (8, 0), (8, 8), (0, 8)]))
+        self.assertTrue(ok([(0, 0), (0, 8), (8, 8)]))                          # (either way round)
+        self.assertFalse(ok([(0, 0), (8, 0), (4, 0)]))                         # (doubling back)
+        self.assertFalse(ok([(0, 0), (64, 0), (64, 64), (48, 32)]))            # (a dent)
+        self.assertFalse(ok([(0, 0), (8, 0), (0, 8), (8, 8)]))                 # (crossing itself)
+        self.assertFalse(ok([(0, 0), (8, 0), (8, 8), (8, 0)]))                 # (a point twice)
+        star = [(0, 30), (18, -24), (-29, 9), (29, 9), (-18, -24)]
+        self.assertFalse(ok(star))                                             # (every turn the same way, still not convex)
+
+    def test_close_and_tidy(self):
+        self.assertFalse(bs.can_close([(0, 0), (8, 0), (16, 0)]))
+        self.assertTrue(bs.can_close([(0, 0), (8, 0), (16, 0), (16, 8)]))
+        t = bs.tidy([(0, 0), (0, 8), (16, 8), (16, 0), (8, 0)])
+        self.assertEqual(sorted(t), [(0, 0), (0, 8), (16, 0), (16, 8)])
+        self.assertGreater(bs._area(t), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

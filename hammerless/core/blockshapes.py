@@ -18,18 +18,19 @@ from dataclasses import dataclass
 
 SHAPES = [
     ("BLOCK", "Block", "A box"),
-    ("WALL", "Wall", "A wall along the drag, as thick as Wall Thickness"),
+    ("POLYGON", "Polygon", "Any convex outline, a click per corner, closed on its first corner (one brush)"),
     ("DOORWAY", "Doorway", "A wall with a door opening (three brushes)"),
     ("WINDOW", "Window", "A wall with a window opening (four brushes)"),
     ("ARCH", "Arch", "The round top of an opening, as long and tall as you draw it, to put over a doorway of any "
                      "size (a brush per arch segment)"),
-    ("FLOOR", "Floor", "A slab as thick as Floor Thickness, its top where you draw"),
     ("STAIRS", "Stairs", "Solid stairs climbing the way you drag (a brush per step)"),
     ("RAMP", "Ramp", "A wedge climbing the way you drag (one brush)"),
     ("CYLINDER", "Cylinder", "A pillar (one brush with Cylinder Sides sides)"),
     ("ROOM", "Room", "Floor, four walls and a ceiling around the footprint (six brushes)"),
 ]
 NAMES = {key: name for key, name, _d in SHAPES}
+# (not in the tool's list any more, a Block does both; build() still makes them)
+NAMES.update({"WALL": "Wall", "FLOOR": "Floor"})
 # shapes that run along the drag (the rest fill the dragged rectangle)
 DIRECTED = ("WALL", "DOORWAY", "WINDOW", "ARCH", "STAIRS", "RAMP")
 # of those, the ones whose width is Wall Thickness (not the rectangle's other side)
@@ -103,6 +104,54 @@ def _clean(poly) -> list:
     return out if len(out) >= 3 and abs(_area(out)) > 1e-6 else []
 
 
+def convex_ok(pts, eps: float = 1e-4) -> bool:
+    """Whether these points, in the order drawn and closed back to the first, are still a convex outline: no point
+    twice, no doubling back, no corner turning the other way, no line crossing another. Points in a straight line
+    are fine (tidy() drops the ones in the middle), and so is an outline with no area yet (two points, or all in a
+    line): can_close() says when it is a shape."""
+    n = len(pts)
+    for i in range(n):
+        for j in range(i + 1, n):
+            if max(abs(pts[i][0] - pts[j][0]), abs(pts[i][1] - pts[j][1])) <= eps:
+                return False
+    if n < 3:
+        return True
+    for i in range(n - 2):                             # (straight on is fine, straight back is not)
+        ax, ay = pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]
+        bx, by = pts[i + 2][0] - pts[i + 1][0], pts[i + 2][1] - pts[i + 1][1]
+        if abs(ax * by - ay * bx) <= eps and ax * bx + ay * by < 0:
+            return False
+    area = _area(pts)
+    way = 0.0 if abs(area) <= eps else (1.0 if area > 0 else -1.0)
+    for i in range(n):                                 # (every point on the inner side of every edge, or on it)
+        a, b = pts[i], pts[(i + 1) % n]
+        ex, ey = b[0] - a[0], b[1] - a[1]
+        for q in pts:
+            side = ex * (q[1] - a[1]) - ey * (q[0] - a[0])
+            if (abs(side) > eps) if way == 0.0 else (way * side < -eps):
+                return False
+    return True
+
+
+def can_close(pts, eps: float = 1e-4) -> bool:
+    """A convex outline with an area: it can be made a brush."""
+    return len(pts) >= 3 and abs(_area(pts)) > eps and convex_ok(pts, eps)
+
+
+def tidy(pts, eps: float = 1e-4) -> list:
+    """The outline counter-clockwise, without the points in the middle of a straight run."""
+    out = list(pts)
+    k = 0
+    while len(out) > 3 and k < len(out):
+        a, b, c = out[k - 1], out[k], out[(k + 1) % len(out)]
+        if abs((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])) <= eps:
+            out.pop(k)
+            k = 0
+        else:
+            k += 1
+    return out if _area(out) > 0 else out[::-1]
+
+
 def _box(l0, l1, w0, w1, h0, h1) -> list:
     if l1 - l0 <= 1e-6 or w1 - w0 <= 1e-6 or h1 - h0 <= 1e-6:
         return []
@@ -137,7 +186,7 @@ def build(shape: str, length: float, width: float, height: float, s: Sizes | Non
     L, W, H = float(length), float(width), float(height)
     if shape == "FLOOR":
         return _box(0, L, 0, W, -s.floor_thickness, 0)
-    if shape == "BLOCK" or shape == "WALL":
+    if shape in ("BLOCK", "WALL", "POLYGON"):          # (a polygon here is its box: its corners are the drawing's)
         return _box(0, L, 0, W, 0, H)
     if shape == "ARCH":
         # the top of an opening: the box drawn, less a half ellipse standing on its bottom corners and reaching its
