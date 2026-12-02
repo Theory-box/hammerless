@@ -133,7 +133,7 @@ def moved():
     pts = A()
     check(len(pts) == 8 and abs(max(q.z for q in pts) - 96) < 0.05 and abs(min(q.z for q in pts)) < 0.05,
           f"M: the top moved up to 96 ({max(q.z for q in pts):g})")
-    check(op().tool == "MOVE" and op().stage == "HOVER", "the tool stays on Move for the next side")
+    check(op().tool == "DRAW" and op().stage == "HOVER", "after the change the tool is back on drawing")
 
 
 steps += key("M") + move(64, 32, 64) + [lambda: check(op().hot is not None and len(op().edit_lines) == 8,
@@ -238,11 +238,11 @@ steps += move(-197, -197, 64) + [lambda: check(op().hot is not None, f"M 1: the 
 steps += click(-197, -197, 64) + move(-190, -200, 64) + move(-184, -200, 64)
 steps += [lambda: check(op().plan is not None, f"M 1: it shows before the click ({op().edit_text})")]
 steps += [lambda: ev("LEFTMOUSE", "PRESS", *spot(-184, -200, 64)), lambda: ev("LEFTMOUSE", "RELEASE", *spot(-184, -200, 64)), corner_moved]
-steps += key("TWO") + move(-139, -168, 64) + [lambda: check(op().hot is not None and op().sub == "EDGE", f"M 2: the edge near the mouse lights up ({op().edit_text})")]
+steps += key("M") + key("TWO") + move(-139, -168, 64) + [lambda: check(op().hot is not None and op().sub == "EDGE", f"M 2: the edge near the mouse lights up ({op().edit_text})")]
 steps += click(-139, -168, 64) + move(-147, -168, 64) + move(-155, -168, 64)
 steps += [lambda: check(op().plan is not None, f"M 2: it shows before the click ({op().edit_text})")]
 steps += [lambda: ev("LEFTMOUSE", "PRESS", *spot(-155, -168, 64)), lambda: ev("LEFTMOUSE", "RELEASE", *spot(-155, -168, 64)), edge_moved]
-steps += key("ESC") + [lambda: check(op() is not None and op().tool == "DRAW", "Esc in a changing tool goes back to drawing"),
+steps += key("H") + key("ESC") + [lambda: check(op() is not None and op().tool == "DRAW", "Esc in a changing tool goes back to drawing"),
                      lambda: check(drawbrush._draw["error"] is None, f"the overlay draws with no error ({drawbrush._draw['error']})")]
 
 
