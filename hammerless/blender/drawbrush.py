@@ -8,6 +8,8 @@ until Esc.
 An arch drawn on a wall stands in the wall: its line is its top edge, the second step how far down it comes, the
 third how deep it goes (it starts as deep as the wall is thick).
 
+M, K, H, B = change a shape already there (blockedit.py): move a side, cut along a line, hollow, bevel an edge.
+
 Keys: click = start, move + click = the line, move + click = the width, move + click = the height. 1-0 or Tab = the shape; C = add / carve;
 F = flip (stairs and ramps climb the other way, a wall's thickness goes to its other side; they climb from the
 line's first point to its second);
@@ -42,7 +44,7 @@ from mathutils import Vector
 from mathutils.geometry import intersect_line_plane
 
 from ..core import blockshapes as bs
-from . import blockgrid
+from . import blockedit, blockgrid
 
 GRIDS = (1, 2, 4, 8, 16, 32, 64, 128)
 MAX_HEIGHT = 16384.0          # (game units: half the height of a Source map)
@@ -326,7 +328,7 @@ def carve_shape(context, drawn: Drawn, material=None) -> int:
     return n
 
 
-class HL_OT_draw_brush(bpy.types.Operator):
+class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
     bl_idname = "hammerless.draw_brush"
     bl_label = "Draw Shape"
     bl_description = ("Draw a blockout shape made of convex brushes: click a surface, move and click for its length (a line "
@@ -786,6 +788,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
         if running is not None:                        # (already on: its shape and mode change, no second tool)
             try:
                 running.shape, running.mode = self.shape, self.mode
+                running.tool = "DRAW"
                 running.sticky = self.mode
                 running._start_over()
                 running._status(context)
@@ -804,6 +807,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
         self.keep = self.settings.keep_drawing if self.settings is not None else False
         self.flip = self.turn = False
         self.made = 0
+        self.tool = "DRAW"                         # (or one of blockedit's: MOVE, CUT, HOLLOW, BEVEL)
         self.sticky = self.mode                    # (add or carve until C changes it; Ctrl carves one shape)
         self.plane = None
         self.ou = self.ov = 0.0
@@ -837,9 +841,17 @@ class HL_OT_draw_brush(bpy.types.Operator):
         self.angle = 0.0
         self.through = None
         self.hold_px = (0, 0)
+        self._edit_reset()
 
     def _status(self, context):
         if context.area is None:
+            return
+        if self.tool != "DRAW":
+            context.area.header_text_set(
+                f"{self._edit_status()}   |   grid {self.grid} [ ]   M: move a side   K: cut   H: hollow   B: bevel   "
+                "(the same key again, or 1-0: back to drawing)   Shift: off the grid   O: grid on blockouts   "
+                "Ctrl+Z: undo   right mouse: back   Esc: done")
+            context.area.tag_redraw()
             return
         what = bs.NAMES[self.shape] + (" (carve)" if self.mode == "CARVE" else "")
         d = self._drawn()
@@ -875,7 +887,7 @@ class HL_OT_draw_brush(bpy.types.Operator):
                 ": click to place (height taken from under the mouse)" if self.level_from is not None
                 else ": click to place   Ctrl: the height of what the mouse is on")
         context.area.header_text_set(
-            f"{text}   |   grid {self.grid} [ ]   1-0 / Tab: shape   C: add / carve   F: flip   "
+            f"{text}   |   grid {self.grid} [ ]   1-0 / Tab: shape   C: add / carve   F: flip   M / K / H / B: move a side, cut, hollow, bevel   "
             "O: grid on blockouts   Ctrl at a block's first click: carve, after it: snap to brushes   Shift: off the grid   Alt+click: grid from a face   Ctrl+Z: undo   right mouse: drop   Esc: done")
         context.area.tag_redraw()
 
@@ -935,8 +947,10 @@ class HL_OT_draw_brush(bpy.types.Operator):
         if event.value == "PRESS":
             if event.type in ("RIGHTMOUSE", "BACK_SPACE"):
                 if self.stage == "HOVER" and event.type == "RIGHTMOUSE":
-                    self._end(context)
-                    return {"CANCELLED"}
+                    if self.tool == "DRAW":
+                        self._end(context)
+                        return {"CANCELLED"}
+                    self.tool = "DRAW"                 # (out of a changing tool: back to drawing)
                 self._start_over()
             elif event.type in ("RIGHT_BRACKET", "LEFT_BRACKET"):
                 up = event.type == "RIGHT_BRACKET"
@@ -946,6 +960,11 @@ class HL_OT_draw_brush(bpy.types.Operator):
                     self.settings.grid = self.grid
             elif event.type in NUMBER_KEYS and NUMBER_KEYS.index(event.type) < len(SHAPE_KEYS):
                 self.shape = SHAPE_KEYS[NUMBER_KEYS.index(event.type)]
+                if self.tool != "DRAW":
+                    self.tool = "DRAW"
+                    self._start_over()
+            elif event.type in blockedit.TOOLS and not event.ctrl and not event.alt:
+                self._edit_key(event.type)
             elif event.type == "TAB":
                 self.shape = SHAPE_KEYS[(SHAPE_KEYS.index(self.shape) + (-1 if event.shift else 1)) % len(SHAPE_KEYS)]
             elif event.type == "C":
@@ -961,6 +980,11 @@ class HL_OT_draw_brush(bpy.types.Operator):
         self.sz = sizes(context.scene)                 # (a size changed in the panel shows at once)
         if self.settings is not None and self.settings.show_grid and blockgrid.dirty():
             blockgrid.rebuild(context)                 # (the grid follows what was drawn, carved, moved, undone)
+        if self.tool != "DRAW":                        # (changing a shape already there: blockedit.py)
+            self.mode = self.sticky
+            self._edit(context, event, click, snap)
+            self._status(context)
+            return {"RUNNING_MODAL"}
         if self.stage == "HOVER":
             # (Ctrl held when a block is started: that block is carved, whatever C says; let go afterwards.
             # Blocks only: the other shapes are carved with C)
@@ -1205,6 +1229,9 @@ def _draw_overlay():
         gpu.state.line_width_set(2.0)
         gpu.state.depth_test_set("NONE")
         pts = op._edges() if op.stage != "HOVER" else []
+        if op.tool != "DRAW":                          # (what the mouse is on: yellow; the change as it will be: green)
+            pts = [tuple(q) for q in op.edit_lines]
+            colour = (1.0, 0.85, 0.2, 1.0) if op.stage == "HOVER" else (0.3, 1.0, 0.45, 1.0)
         if not pts and op.marker is not None:
             m, s = op.marker, 4.0 / op.upm
             pts = [tuple(m + op.u * s), tuple(m - op.u * s), tuple(m + op.v * s), tuple(m - op.v * s)]
@@ -1271,6 +1298,10 @@ def _draw_text():
             blf.position(0, xy.x - w / 2, xy.y - h / 2, 0)
             blf.color(0, *rgba)
             blf.draw(0, text)
+        if op.tool != "DRAW" and op.edit_text and region == op.region:
+            blf.position(0, op.mouse_px[0] - region.x + 18 * scale, op.mouse_px[1] - region.y + 14 * scale, 0)
+            blf.color(0, 1.0, 0.9, 0.5, 1.0)
+            blf.draw(0, op.edit_text)
         if op.stage == "HEIGHT" and op.guide is not None and region == op.region:
             name, value = op.guide
             blf.size(0, 13.0 * scale)
@@ -1307,6 +1338,7 @@ class HL_PT_blockout(bpy.types.Panel):
         col.label(text="Then its width, then its height")
         col.label(text="Arch on a wall: its top edge, down, through")
         col.label(text="1-0 shape, C carve, F flip, Esc done")
+        col.label(text="M move a side, K cut, H hollow, B bevel")
         col.label(text="Alt+click a face: draw on its grid")
         col.label(text="Alt+right click: back to normal")
         col.label(text="Ctrl at a block's first click: carve it")
