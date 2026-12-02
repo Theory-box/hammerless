@@ -142,7 +142,11 @@ def frames(obj):
                 length = np.linalg.norm(e, axis=1)
                 i = int(np.argmax(length))
                 uu, vv = u0, v0
-                if length[i] > 1e-9:
+                real = length > 1e-9
+                unit = e[real] / length[real][:, None]
+                # (any edge along the world's directions: the world's grid, however the rest of the outline runs)
+                squared = bool(len(unit)) and bool(np.any(np.maximum(np.abs(unit @ u0), np.abs(unit @ v0)) > 0.9999))
+                if length[i] > 1e-9 and not squared:
                     along = e[i] / length[i]
                     a, b = float(along @ u0), float(along @ v0)
                     if max(abs(a), abs(b)) < 0.9999:                # (turned on its own plane: along its longest edge)

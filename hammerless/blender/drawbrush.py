@@ -8,7 +8,8 @@ until Esc.
 An arch drawn on a wall stands in the wall: its line is its top edge, the second step how far down it comes, the
 third how deep it goes (it starts as deep as the wall is thick).
 
-M, C, H, B = change a shape already there (blockedit.py): move a side, cut along a line, hollow, bevel an edge.
+M, C, H, B, D, E = change a shape already there (blockedit.py): move a side, edge or corner, cut along a line,
+hollow, bevel an edge, duplicate, extrude a face. Esc in one of those = back to drawing.
 
 Keys: click = start, move + click = the line, move + click = the width, move + click = the height. 1-0 or Tab = the shape;
 F = flip (stairs and ramps climb the other way, a wall's thickness goes to its other side; they climb from the
@@ -807,7 +808,8 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         self.keep = self.settings.keep_drawing if self.settings is not None else False
         self.flip = self.turn = False
         self.made = 0
-        self.tool = "DRAW"                         # (or one of blockedit's: MOVE, CUT, HOLLOW, BEVEL)
+        self.tool = "DRAW"                         # (or one of blockedit's: MOVE, CUT, HOLLOW, BEVEL, DUP, EXTRUDE)
+        self.sub = "SIDE"                          # (what Move moves: a SIDE, an EDGE, a CORNER)
         self.sticky = self.mode                    # (add, or carve when the tool was started from Carve; Ctrl carves one block)
         self.plane = None
         self.ou = self.ov = 0.0
@@ -848,9 +850,9 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             return
         if self.tool != "DRAW":
             context.area.header_text_set(
-                f"{self._edit_status()}   |   grid {self.grid} [ ]   M: move a side   C: cut   H: hollow   B: bevel   "
-                "(the same key again, or 1-0: back to drawing)   Shift: off the grid   O: grid on blockouts   "
-                "Ctrl+Z: undo   right mouse: back   Esc: done")
+                f"{self._edit_status()}   |   grid {self.grid} [ ]   M: move   C: cut   H: hollow   B: bevel   "
+                "D: duplicate   E: extrude   Shift: off the grid   O: grid on blockouts   Ctrl+Z: undo   "
+                "Esc, right mouse or the same key: back to drawing")
             context.area.tag_redraw()
             return
         what = bs.NAMES[self.shape] + (" (carve)" if self.mode == "CARVE" else "")
@@ -887,7 +889,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                 ": click to place (height taken from under the mouse)" if self.level_from is not None
                 else ": click to place   Ctrl: the height of what the mouse is on")
         context.area.header_text_set(
-            f"{text}   |   grid {self.grid} [ ]   1-0 / Tab: shape   F: flip   M / C / H / B: move a side, cut, hollow, bevel   "
+            f"{text}   |   grid {self.grid} [ ]   1-0 / Tab: shape   F: flip   M C H B D E: move, cut, hollow, bevel, duplicate, extrude   "
             "O: grid on blockouts   Ctrl at a block's first click: carve, after it: snap to brushes   Shift: off the grid   Alt+click: grid from a face   Ctrl+Z: undo   right mouse: drop   Esc: done")
         context.area.tag_redraw()
 
@@ -921,8 +923,18 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             self._end(context)
             return {"CANCELLED"}
         if event.type == "ESC" and event.value == "PRESS":
+            if self.tool != "DRAW":                    # (out of a changing tool: back to drawing the same shape)
+                self.tool = "DRAW"
+                self._start_over()
+                self._status(context)
+                return {"RUNNING_MODAL"}
             self._end(context)
             return {"CANCELLED"}                       # (each shape has its undo step already: none added here)
+        if event.type in ("WHEELUPMOUSE", "WHEELDOWNMOUSE") and self.tool != "DRAW" \
+                and self._edit_wheel(event.type == "WHEELUPMOUSE"):
+            self._edit(context, event, False, snap)    # (Duplicate: the wheel is how many copies in between)
+            self._status(context)
+            return {"RUNNING_MODAL"}
         if event.type == "Z" and (event.ctrl or event.oskey) and not event.alt:
             if event.value == "PRESS":
                 return self._undo(context, redo=event.shift)
@@ -958,14 +970,13 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                 self.grid = GRIDS[max(0, min(len(GRIDS) - 1, at + (1 if up else -1)))]
                 if self.settings is not None:
                     self.settings.grid = self.grid
+            elif event.type in NUMBER_KEYS and self.tool != "DRAW":
+                self._edit_number(NUMBER_KEYS.index(event.type))       # (Move: 1 corner, 2 edge, 3 side)
             elif event.type in NUMBER_KEYS and NUMBER_KEYS.index(event.type) < len(SHAPE_KEYS):
                 self.shape = SHAPE_KEYS[NUMBER_KEYS.index(event.type)]
-                if self.tool != "DRAW":
-                    self.tool = "DRAW"
-                    self._start_over()
             elif event.type in blockedit.TOOLS and not event.ctrl and not event.alt:
                 self._edit_key(event.type)
-            elif event.type == "TAB":
+            elif event.type == "TAB" and self.tool == "DRAW":
                 self.shape = SHAPE_KEYS[(SHAPE_KEYS.index(self.shape) + (-1 if event.shift else 1)) % len(SHAPE_KEYS)]
             elif event.type == "O" and self.settings is not None:
                 self.settings.show_grid = not self.settings.show_grid
@@ -1333,7 +1344,8 @@ class HL_PT_blockout(bpy.types.Panel):
         col.label(text="Then its width, then its height")
         col.label(text="Arch on a wall: its top edge, down, through")
         col.label(text="1-0 shape, F flip, Esc done")
-        col.label(text="M move a side, C cut, H hollow, B bevel")
+        col.label(text="M move (1 corner, 2 edge, 3 side), C cut")
+        col.label(text="H hollow, B bevel, D duplicate, E extrude")
         col.label(text="Alt+click a face: draw on its grid")
         col.label(text="Alt+right click: back to normal")
         col.label(text="Ctrl at a block's first click: carve it")

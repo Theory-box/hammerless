@@ -1,17 +1,23 @@
 """Blockout: changing shapes already drawn, from inside the blockout tool (drawbrush.py).
 
-    M  move a side      hover a side (all the object's faces in that plane light up), click, move, click
+    M  move             hover, click, move, click. 3 (as it starts): a side, every face of the object in that plane;
+                        2: an edge; 1: a corner. An edge or a corner moves on the grid of the face it was picked on
     C  cut              click two points on a face: the object is cut along that line, straight in from the face
     H  hollow           hover a shape (all of it lights up), click, move for the wall thickness, click
     B  bevel            hover an edge, click, move for its size, click (a flat cut across the corner)
+    D  duplicate        hover a shape, click, move the copy on the grid, click. The wheel: copies in between
+    E  extrude          hover a face, click, pull it out, click: a new brush on that face
 
-The same key again, or a shape's key, goes back to drawing. Everything is on the grid; Shift is off it; Ctrl while
-moving a side takes the level of what the mouse is on. Only blockout objects are changed.
+The same key again, Esc or right mouse goes back to drawing. Everything is on the grid; Shift is off it; Ctrl takes
+the place of what the mouse is on (a level when moving a side, a corner or edge when moving on a face). Only blockout
+objects are changed.
 
-All four work on the object's brushes as planes (brushtools.read_brushes), so a brush stays convex whatever is done
-to it: a side is moved by moving its plane (the sides next to it keep theirs), a cut is a plane through the line
-along the face's normal, a bevel one more plane across the edge, hollow the brush minus itself with every plane
-moved in. plan_*() work the result out (for the preview while the mouse moves); write() puts it in the mesh.
+They work on the object's brushes as planes (brushtools.read_brushes), so a brush stays convex whatever is done to
+it: a side is moved by moving its plane (the sides next to it keep theirs), a cut is a plane through the line along
+the face's normal, a bevel one more plane across the edge, hollow the brush minus itself with every plane moved in,
+an extruded face a new brush of that face's outline. A moved corner or edge makes the brush the convex hull of its
+corners (so its faces may become triangles, as in Hammer), and is refused when a corner would end up inside.
+plan_*() work the result out (for the preview while the mouse moves); write() puts it in the mesh.
 """
 from __future__ import annotations
 
@@ -23,9 +29,12 @@ from mathutils import Vector
 
 from . import blockgrid
 
-TOOLS = {"M": "MOVE", "C": "CUT", "H": "HOLLOW", "B": "BEVEL"}
-NAMES = {"MOVE": "Move a side", "CUT": "Cut", "HOLLOW": "Hollow", "BEVEL": "Bevel"}
+TOOLS = {"M": "MOVE", "C": "CUT", "H": "HOLLOW", "B": "BEVEL", "D": "DUP", "E": "EXTRUDE"}
+NAMES = {"MOVE": "Move", "CUT": "Cut", "HOLLOW": "Hollow", "BEVEL": "Bevel", "DUP": "Duplicate", "EXTRUDE": "Extrude"}
+SUBS = ("CORNER", "EDGE", "SIDE")        # (Move's 1, 2, 3)
+SUB_NAMES = {"CORNER": "a corner", "EDGE": "an edge", "SIDE": "a side"}
 EPS = 0.05                    # (game units: planes this near are the same plane)
+MAX_COPIES = 64
 
 
 def _match(side, n, d) -> bool:
@@ -63,15 +72,17 @@ def write(obj, pieces, recs, upm: float) -> None:
     blockgrid.touch()
 
 
-def edges(pieces, upm: float, only=None) -> list:
-    """The pieces' face outlines as point pairs (Blender units). only(side): which faces."""
+def edges(pieces, upm: float, only=None, shift=None) -> list:
+    """The pieces' face outlines as point pairs (Blender units). only(side): which faces. shift: moved by that
+    (game units)."""
     out = []
+    add = Vector(shift) if shift is not None else Vector((0.0, 0.0, 0.0))
     for p in pieces:
         for side, f in zip(p.sides, p.faces):
             if only is not None and not only(side):
                 continue
             for i in range(len(f)):
-                out += [tuple(Vector(f[i]) / upm), tuple(Vector(f[(i + 1) % len(f)]) / upm)]
+                out += [tuple((Vector(f[i]) + add) / upm), tuple((Vector(f[(i + 1) % len(f)]) + add) / upm)]
     return out
 
 
@@ -150,6 +161,79 @@ def plan_bevel(parts, index: int, s1, s2, point, size: float, tag: int):
     return out, [piece]
 
 
+def plan_extrude(parts, face, n, d, amount: float, tag: int):
+    """A new brush on a face (its corners, wound outward), amount out from it: (all pieces, [the new one]), or
+    None."""
+    from ..core import csg
+    if amount <= 1e-6 or len(face) < 3:
+        return None
+    n = Vector(n)
+    sides = [(tuple(n), d + amount, tag), (tuple(-n), -d, tag)]
+    pts = [Vector(p) for p in face]
+    for i, a in enumerate(pts):
+        m = (pts[(i + 1) % len(pts)] - a).cross(n)
+        if m.length < 1e-9:
+            continue
+        m.normalize()
+        sides.append((tuple(m), m.dot(a), tag))
+    piece = csg.intersect(sides, sides)
+    if piece is None:
+        return None
+    return [raw for _s, _c, raw in parts] + [piece], [piece]
+
+
+def plan_points(parts, index: int, moves):
+    """Corners of brush number index moved: moves [(where it is, where it goes)] (game units). The brush becomes
+    the convex hull of its corners: (all pieces, [the changed one]), or None when a corner would end up inside the
+    brush or it would be flat."""
+    import bmesh
+    from ..core import csg
+    sides, _convex, raw = parts[index]
+    pts = []
+    for f in raw.faces:
+        for p in f:
+            q = Vector(p)
+            if not any((q - o).length < EPS for o in pts):
+                pts.append(q)
+    new, hit = [], 0
+    for q in pts:
+        to = next((Vector(b) for a, b in moves if (q - Vector(a)).length < EPS), None)
+        hit += to is not None
+        new.append(to if to is not None else q)
+    if not hit or any((a - b).length < EPS for i, a in enumerate(new) for b in new[:i]):
+        return None
+    bm = bmesh.new()
+    try:
+        for q in new:
+            bm.verts.new(q)
+        bmesh.ops.convex_hull(bm, input=bm.verts)
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+        bm.normal_update()
+        planes = []
+        for f in bm.faces:
+            m = Vector(f.normal)
+            if m.length < 0.5:
+                continue
+            dd = m.dot(f.verts[0].co)
+            if not any(_match((p[0], p[1]), m, dd) for p in planes):
+                planes.append((tuple(m), dd))
+    finally:
+        bm.free()
+    if len(planes) < 4:
+        return None
+    if any(not any(_on(p, q) for p in planes) for q in new):       # (a corner inside the rest: not convex with it)
+        return None
+
+    def tag_for(m):                                    # (a new face looks like the old side facing most its way)
+        return max(sides, key=lambda s: s[0][0] * m[0] + s[0][1] * m[1] + s[0][2] * m[2])[2]
+    piece = csg.intersect([(m, dd, tag_for(m)) for m, dd in planes], [(m, dd, tag_for(m)) for m, dd in planes])
+    if piece is None or abs(piece.volume()) < 1e-3:
+        return None
+    out = [r for _s, _c, r in parts]
+    out[index] = piece
+    return out, [piece]
+
+
 def find_edge(parts, n, d, e0, e1):
     """(index, side 1, side 2) of the convex brush with the edge e0-e1 on its side (n, d), or None."""
     for i, (sides, convex, _raw) in enumerate(parts):
@@ -164,9 +248,37 @@ def find_edge(parts, n, d, e0, e1):
     return None
 
 
+def find_piece(parts, n, d, point):
+    """(index, the side, its outline) of the convex brush whose side (n, d) the point is on, or None."""
+    for i, (sides, convex, raw) in enumerate(parts):
+        if not convex or not _inside(sides, point):
+            continue
+        for side, face in zip(raw.sides, raw.faces):
+            if _match(side, n, d):
+                return i, side, face
+    return None
+
+
+def duplicate(obj, offsets, upm: float) -> list:
+    """Copies of the object (its own mesh each), moved by each offset (game units, world). They are blockout
+    objects like it, in its collections."""
+    out = []
+    for off in offsets:
+        new = obj.copy()
+        new.data = obj.data.copy()
+        for c in (obj.users_collection or [bpy.context.collection]):
+            c.objects.link(new)
+        m = obj.matrix_world.copy()
+        m.translation = m.translation + Vector(off) / upm
+        new.matrix_world = m
+        out.append(new)
+    blockgrid.touch()
+    return out
+
+
 # ---------------------------------------------------------------- in the tool
 class EditTools:
-    """The four tools, as part of the blockout tool's modal operator (drawbrush.HL_OT_draw_brush)."""
+    """The tools, as part of the blockout tool's modal operator (drawbrush.HL_OT_draw_brush)."""
 
     def _edit_reset(self) -> None:
         self.ed = None                 # (the change being made: what was clicked)
@@ -175,24 +287,51 @@ class EditTools:
         self.edit_lines = []
         self.edit_text = ""
         self.amount = 0.0
+        self.shift = Vector((0.0, 0.0, 0.0))
+        self.copies = 0                # (Duplicate: how many in between)
+        self.good = None               # (Move a corner or edge: the last place it could be)
 
     def _edit_key(self, key: str) -> None:
         tool = TOOLS[key]
         self.tool = "DRAW" if self.tool == tool else tool
+        self.sub = "SIDE"
         self._start_over()
+
+    def _edit_number(self, i: int) -> None:
+        """1, 2, 3 in a changing tool: Move's corner, edge, side."""
+        if self.tool == "MOVE" and i < len(SUBS) and self.stage == "HOVER":
+            self.sub = SUBS[i]
+            self._start_over()
+
+    def _edit_wheel(self, up: bool) -> bool:
+        """The wheel while a copy is being placed: more or fewer copies in between. False: not for this tool."""
+        if self.tool != "DUP" or self.stage == "HOVER":
+            return False
+        self.copies = max(0, min(MAX_COPIES, self.copies + (1 if up else -1)))
+        return True
 
     def _edit_status(self) -> str:
         name = NAMES[self.tool]
+        if self.tool == "MOVE":
+            name = f"Move {SUB_NAMES[self.sub]} (1 corner, 2 edge, 3 side)"
         if self.stage == "HOVER":
-            return {"MOVE": f"{name}: click a side of a blockout (every face of it in that plane moves)",
+            return {"MOVE": f"{name}: click " + {"SIDE": "a side of a blockout (every face of it in that plane moves)",
+                                                 "EDGE": "an edge of a blockout",
+                                                 "CORNER": "a corner of a blockout"}[self.sub],
                     "CUT": f"{name}: click where the cut starts on a blockout's face",
                     "HOLLOW": f"{name}: click a blockout",
-                    "BEVEL": f"{name}: click an edge of a blockout"}[self.tool]
+                    "BEVEL": f"{name}: click an edge of a blockout",
+                    "DUP": f"{name}: click a blockout to copy",
+                    "EXTRUDE": f"{name}: click a face of a blockout"}[self.tool]
         ok = "click to apply" if self.plan is not None else "nothing to do there yet"
+        if self.tool == "MOVE" and self.sub != "SIDE":
+            return f"{name}: {ok}   it moves on the grid of the face it was picked on   Ctrl: to what the mouse is on"
         return {"MOVE": f"{name} {self.amount:+g}: {ok}   Ctrl: to the level of what the mouse is on",
                 "CUT": f"{name}: click where it ends ({ok}); it goes straight in from the face",
                 "HOLLOW": f"{name}, walls {self.amount:g} thick: {ok}",
-                "BEVEL": f"{name} {self.amount:g}: {ok}"}[self.tool]
+                "BEVEL": f"{name} {self.amount:g}: {ok}",
+                "DUP": f"{name}, {self.copies} in between (the wheel changes that): {ok}",
+                "EXTRUDE": f"{name} {self.amount:g}: {ok}   Ctrl: to the level of what the mouse is on"}[self.tool]
 
     def _edit(self, context, event, click: bool, snap: bool) -> None:
         if self.stage == "HOVER":
@@ -204,8 +343,47 @@ class EditTools:
             if click and self.plan is not None:
                 self._edit_apply(context)
 
+    def _face_frame(self, context, event, obj, index, normal, loc, snap: bool):
+        """The drawing frame of the face under the mouse (as when a shape is started there), and the mouse's place
+        on its grid: (a, b)."""
+        from .drawbrush import frame_for
+        upm = self.upm
+        self.n, self.u, self.v = frame_for(normal)
+        self.ou = self.ov = 0.0
+        own = blockgrid.frame_of(obj, index)
+        if own is not None:
+            self.n, self.u, self.v = Vector(own[0]), Vector(own[1]), Vector(own[2])
+            self.ou, self.ov = own[3] * upm, own[4] * upm
+        self.p0 = loc
+        self.d0 = (Vector(loc) * upm).dot(self.n)
+        a, b = self._coords(loc, snap)
+        got = self._foot_from(context, event, snap) if event.ctrl else None
+        if got is not None:
+            a, b = got[0], got[1]
+        return a, b
+
+    def _near(self, event, pts, loc):
+        """(pixels, corner a, corner b) of the outline's edge nearest the mouse, and (pixels, corner) of its
+        nearest corner (Blender units)."""
+        mouse = Vector(self._mouse(event))
+
+        def pixels(q) -> float:
+            at = view3d_utils.location_3d_to_region_2d(self.region, self.rv3d, q)
+            return (at - mouse).length if at is not None else 1e9
+        edge = None
+        for i, a in enumerate(pts):
+            e = pts[(i + 1) % len(pts)] - a
+            if e.length_squared < 1e-12:
+                continue
+            q = a + e * max(0.0, min(1.0, (Vector(loc) - a).dot(e) / e.length_squared))
+            px = pixels(q)
+            if edge is None or px < edge[0]:
+                edge = (px, a, pts[(i + 1) % len(pts)])
+        corner = min(((pixels(q), q) for q in pts), key=lambda c: c[0]) if pts else None
+        return edge, corner
+
     def _edit_hover(self, context, event, snap: bool) -> None:
-        from .drawbrush import SNAP_PIXELS, frame_for
+        from .drawbrush import SNAP_PIXELS
         self.marker, self.face_box, self.level_from = None, None, None
         self._edit_reset()
         origin, direction = self._ray(context, event)
@@ -220,55 +398,62 @@ class EditTools:
         n = Vector(normal).normalized()
         d = (Vector(loc) * upm).dot(n)
         hot = {"obj": obj, "loc": Vector(loc), "n": n, "d": d, "parts": parts, "recs": recs}
-        if self.tool == "MOVE":
+        me = obj.evaluated_get(dg).data
+        pts = [matrix @ me.vertices[i].co for i in me.polygons[index].vertices] if 0 <= index < len(me.polygons) else []
+        tool = self.tool
+        if tool == "MOVE" and self.sub == "SIDE":
             mine = [raw for sides, convex, raw in parts if convex and any(_match(s, n, d) for s in sides)]
             lines = edges(mine, upm, lambda s: _match(s, n, d))
             if not lines:
                 return
-        elif self.tool == "HOLLOW":
+        elif tool in ("HOLLOW", "DUP"):
             lines = edges([raw for _s, _c, raw in parts], upm)
-        elif self.tool == "CUT":
-            self.n, self.u, self.v = frame_for(normal)
-            self.ou = self.ov = 0.0
-            own = blockgrid.frame_of(obj, index)
-            if own is not None:
-                self.n, self.u, self.v = Vector(own[0]), Vector(own[1]), Vector(own[2])
-                self.ou, self.ov = own[3] * upm, own[4] * upm
-            self.p0 = loc
-            self.d0 = (Vector(loc) * upm).dot(self.n)
-            a, b = self._coords(loc, snap)
-            got = self._foot_from(context, event, snap) if event.ctrl else None
-            if got is not None:
-                a, b = got[0], got[1]
+        elif tool == "CUT":
+            a, b = self._face_frame(context, event, obj, index, normal, loc, snap)
             self.marker = (self.u * a + self.v * b + self.n * self.d0) / upm
             hot["a"], hot["b"] = a, b
             lines = []
-        else:                                              # (bevel: the edge of the face nearest the mouse)
-            me = obj.evaluated_get(dg).data
-            if not 0 <= index < len(me.polygons):
-                return
-            pts = [matrix @ me.vertices[i].co for i in me.polygons[index].vertices]
-            mouse = Vector(self._mouse(event))
-            best = None
-            for i, a in enumerate(pts):
-                e = pts[(i + 1) % len(pts)] - a
-                if e.length_squared < 1e-12:
-                    continue
-                q = a + e * max(0.0, min(1.0, (Vector(loc) - a).dot(e) / e.length_squared))
-                at = view3d_utils.location_3d_to_region_2d(self.region, self.rv3d, q)
-                px = (at - mouse).length if at is not None else 1e9
-                if best is None or px < best[0]:
-                    best = (px, a, pts[(i + 1) % len(pts)])
-            if best is None or best[0] > SNAP_PIXELS * 3:
-                self.edit_text = "nearer an edge"
-                return
-            e0, e1 = best[1] * upm, best[2] * upm
-            found = find_edge(parts, n, d, e0, e1)
+        elif tool == "EXTRUDE":
+            found = find_piece(parts, n, d, Vector(loc) * upm)
             if found is None:
-                self.edit_text = "that edge cannot be bevelled"
                 return
-            hot["edge"], hot["found"] = (e0, e1), found
-            lines = [tuple(best[1]), tuple(best[2])]
+            hot["found"] = found
+            lines = [tuple(Vector(q) / upm) for i in range(len(found[2]))
+                     for q in (found[2][i], found[2][(i + 1) % len(found[2])])]
+        else:                                              # (an edge or a corner of the face, the nearest the mouse)
+            edge, corner = self._near(event, pts, loc)
+            if tool == "MOVE" and self.sub == "CORNER":
+                if corner is None or corner[0] > SNAP_PIXELS * 3:
+                    self.edit_text = "nearer a corner"
+                    return
+                at = corner[1] * upm
+                found = find_piece(parts, n, d, at)
+                if found is None:
+                    return
+                hot["index"], hot["points"] = found[0], [at]
+                r = 5.0 / upm
+                c = corner[1]
+                lines = [tuple(c + self.u * r), tuple(c - self.u * r), tuple(c + self.v * r), tuple(c - self.v * r)]
+            else:
+                if edge is None or edge[0] > SNAP_PIXELS * 3:
+                    self.edit_text = "nearer an edge"
+                    return
+                e0, e1 = edge[1] * upm, edge[2] * upm
+                found = find_edge(parts, n, d, e0, e1)
+                if found is None:
+                    self.edit_text = "that edge cannot be " + ("bevelled" if tool == "BEVEL" else "moved")
+                    return
+                hot["edge"], hot["found"] = (e0, e1), found
+                hot["index"], hot["points"] = found[0], [e0, e1]
+                lines = [tuple(edge[1]), tuple(edge[2])]
+            if tool == "MOVE":                             # (it will move on this face's grid)
+                a, b = self._face_frame(context, event, obj, index, normal, loc, snap)
+                if self.sub == "CORNER":                   # (a corner goes to the grid point under the mouse)
+                    g = hot["points"][0]
+                    a, b = g.dot(self.u), g.dot(self.v)
+                    c, r = g / upm, 5.0 / upm
+                    lines = [tuple(c + self.u * r), tuple(c - self.u * r), tuple(c + self.v * r), tuple(c - self.v * r)]
+                hot["a"], hot["b"] = a, b
         hot["lines"] = lines
         self.hot = hot
         self.edit_lines = lines
@@ -280,60 +465,121 @@ class EditTools:
         self.stage = "EDIT"
         self.hold_px = self.mouse_px
         self.amount = 0.0
-        if self.tool == "MOVE":
-            self.n, self.u, self.v = frame_for(self.ed["n"])
-            self.n, self.d0 = self.ed["n"], self.ed["d"]
-        elif self.tool == "CUT":
+        self.copies = 0
+        tool, ed = self.tool, self.ed
+        if tool == "EXTRUDE" or (tool == "MOVE" and self.sub == "SIDE"):
+            self.n, self.u, self.v = frame_for(ed["n"])
+            self.n, self.d0 = ed["n"], ed["d"]
+        elif tool in ("CUT", "MOVE"):
             self.base = (self.u.copy(), self.v.copy(), self.ou, self.ov)
-            self.pa, self.pb = self.ed["a"], self.ed["b"]
+            self.pa, self.pb = ed["a"], ed["b"]
+        elif tool == "DUP":                                # (on the picked face's grid, else level on the world's)
+            if self.plane is not None:
+                pl = self.plane
+                self.n, self.u, self.v = pl["n"].copy(), pl["u"].copy(), pl["v"].copy()
+            else:
+                self.n, self.u, self.v = Vector((0, 0, 1)), Vector((1, 0, 0)), Vector((0, 1, 0))
+            self.ou = self.ov = 0.0
+            self.p0 = ed["loc"]
+            g = ed["loc"] * self.upm
+            self.d0 = g.dot(self.n)
+            self.pa, self.pb = g.dot(self.u), g.dot(self.v)
+
+    def _out(self, context, event, snap: bool) -> None:
+        """self.amount: how far out along the side's normal the mouse is (in when negative), on the grid."""
+        from .drawbrush import MAX_HEIGHT, _snap
+        ed, upm = self.ed, self.upm
+        n, d = ed["n"], ed["d"]
+        origin, direction = self._ray(context, event)
+        w = origin - ed["loc"]
+        b, dd, e = direction.dot(n), direction.dot(w), n.dot(w)
+        den = 1.0 - b * b
+        got = self._height_from(context, event) if event.ctrl else None
+        if got is not None:
+            self.amount, self.level_from = got
+        elif abs(den) > 0.003:
+            raw = (e - b * dd) / den * upm
+            square = max(abs(c) for c in n) > 0.9999          # (square to the world: onto the world's grid)
+            self.amount = (_snap(d + raw, self.grid, snap) - d) if square else _snap(raw, self.grid, snap)
+            self.amount = max(-MAX_HEIGHT, min(MAX_HEIGHT, round(self.amount, 4)))
+
+    def _across(self, context, event, snap: bool, relative: bool):
+        """Where the mouse is on the face's grid, from where the change started: (the way there (game units,
+        world), da, db). relative: the distance is on the grid, not the place."""
+        from .drawbrush import _snap
+        p = self._to_plane(context, event)
+        got = self._foot_from(context, event, snap) if event.ctrl and self.tool != "DUP" else None
+        qa, qb = self.pa, self.pb
+        if got is not None:
+            qa, qb, self.level_from = got
+        elif p is not None:
+            g = Vector(p) * self.upm
+            if relative:
+                qa = self.pa + _snap(g.dot(self.u) - self.pa, self.grid, snap)
+                qb = self.pb + _snap(g.dot(self.v) - self.pb, self.grid, snap)
+            else:
+                qa, qb = self._coords(p, snap)
+        da, db = qa - self.pa, qb - self.pb
+        return self.u * da + self.v * db, da, db
 
     def _edit_adjust(self, context, event, snap: bool) -> None:
         from .brushtools import CUTTER_TAG
-        from .drawbrush import MAX_HEIGHT, SNAP_PIXELS, _snap
-        ed, upm = self.ed, self.upm
+        from .drawbrush import SNAP_PIXELS, _snap
+        ed, upm, tool = self.ed, self.upm, self.tool
         parts = ed["parts"]
         self.plan, self.level_from = None, None
         lines = list(ed["lines"])
         still = math.hypot(self.mouse_px[0] - self.hold_px[0], self.mouse_px[1] - self.hold_px[1]) < SNAP_PIXELS
         at = view3d_utils.region_2d_to_location_3d(self.region, self.rv3d, self._mouse(event), ed["loc"])
         far = (at - ed["loc"]).length * upm
-        if self.tool == "MOVE":
-            n, d = ed["n"], ed["d"]
-            origin, direction = self._ray(context, event)
-            w = origin - ed["loc"]
-            b, dd, e = direction.dot(n), direction.dot(w), n.dot(w)
-            den = 1.0 - b * b
-            got = self._height_from(context, event) if event.ctrl else None
-            if got is not None:
-                self.amount, self.level_from = got
-            elif abs(den) > 0.003:
-                raw = (e - b * dd) / den * upm
-                square = max(abs(c) for c in n) > 0.9999      # (square to the world: onto the world's grid)
-                self.amount = (_snap(d + raw, self.grid, snap) - d) if square else _snap(raw, self.grid, snap)
-                self.amount = max(-MAX_HEIGHT, min(MAX_HEIGHT, round(self.amount, 4)))
+        if tool == "MOVE" and self.sub == "SIDE":
+            self._out(context, event, snap)
             if abs(self.amount) > 1e-6:
-                self.plan = plan_move(parts, n, d, self.amount)
+                self.plan = plan_move(parts, ed["n"], ed["d"], self.amount)
             self.edit_text = f"{self.amount:+g}" + ("" if self.plan is not None or abs(self.amount) < 1e-6
                                                     else "  (too far)")
-        elif self.tool == "CUT":
+        elif tool == "MOVE":
             self.u, self.v, self.ou, self.ov = self.base[0].copy(), self.base[1].copy(), self.base[2], self.base[3]
-            p = self._to_plane(context, event)
-            got = self._foot_from(context, event, snap) if event.ctrl else None
-            qa, qb = self.pa, self.pb
-            if got is not None:
-                qa, qb, self.level_from = got
-            elif p is not None:
-                qa, qb = self._coords(p, snap)
-            base = self.n * self.d0
-            first = self.u * self.pa + self.v * self.pb + base
-            way = self.u * (qa - self.pa) + self.v * (qb - self.pb)
+            way, da, db = self._across(context, event, snap, relative=False)
+            stopped = False
+            if way.length > 1e-6:
+                self.plan = plan_points(parts, ed["index"], [(q, q + way) for q in ed["points"]])
+                if self.plan is not None:
+                    self.good = (self.plan, da, db)
+                elif self.good is not None:            # (it would not be convex there: it stays where it last was)
+                    self.plan, da, db = self.good
+                    stopped = True
+            else:
+                self.good = None
+            self.edit_text = f"{da:+g}, {db:+g}" + ("  (as far as it stays convex)" if stopped else
+                                                    "" if self.plan is not None or way.length < 1e-6
+                                                    else "  (the brush would not be convex)")
+        elif tool == "EXTRUDE":
+            self._out(context, event, snap)
+            i, side, face = ed["found"]
+            self.plan = plan_extrude(parts, face, ed["n"], ed["d"], self.amount, CUTTER_TAG + 1)
+            self.edit_text = f"{self.amount:g}" if self.amount > 0 else "pull it outwards"
+        elif tool == "CUT":
+            self.u, self.v, self.ou, self.ov = self.base[0].copy(), self.base[1].copy(), self.base[2], self.base[3]
+            way, _da, _db = self._across(context, event, snap, relative=False)
+            first = self.u * self.pa + self.v * self.pb + self.n * self.d0
             lines = [tuple(first / upm), tuple((first + way) / upm)]
             self.amount = way.length
             if way.length > 1e-6:
                 m = self.n.cross(way).normalized()
                 self.plan = plan_cut(parts, (tuple(m), m.dot(first), CUTTER_TAG))
             self.edit_text = f"{way.length:g}" if way.length > 1e-6 else ""
-        elif self.tool == "HOLLOW":
+        elif tool == "DUP":
+            way, da, db = self._across(context, event, snap, relative=True)
+            self.shift = way
+            self.amount = way.length
+            count = self.copies + 1
+            offsets = [way * (k / count) for k in range(1, count + 1)]
+            self.plan = offsets if way.length > 1e-6 else None
+            raws = [raw for _s, _c, raw in parts]
+            lines = [q for off in offsets for q in edges(raws, upm, None, off)] if self.plan else lines
+            self.edit_text = f"{da:+g}, {db:+g}" + (f"   {self.copies} in between" if self.copies else "   wheel: more")
+        elif tool == "HOLLOW":
             self.amount = max(1.0, _snap(far, self.grid, snap)) if not still else float(self.sz.wall_thickness)
             self.plan = plan_hollow(parts, self.amount)
             self.edit_text = f"walls {self.amount:g}" + ("" if self.plan is not None else "  (too thin for that)")
@@ -342,26 +588,35 @@ class EditTools:
             i, s1, s2 = ed["found"]
             self.plan = plan_bevel(parts, i, s1, s2, ed["edge"][0], self.amount, CUTTER_TAG + 1)
             self.edit_text = f"{self.amount:g}" + ("" if self.plan is not None or self.amount <= 0 else "  (too far)")
-        if self.plan is not None:
-            only = (lambda s: s[2] == CUTTER_TAG) if self.tool == "CUT" else None
-            lines = (lines if self.tool == "CUT" else []) + edges(self.plan[1], upm, only)
+        if self.plan is not None and tool != "DUP":
+            only = (lambda s: s[2] == CUTTER_TAG) if tool == "CUT" else None
+            lines = (lines if tool == "CUT" else []) + edges(self.plan[1], upm, only)
         self.edit_lines = lines
 
     def _edit_apply(self, context) -> None:
         from .brushtools import CUTTER_TAG
-        ed = self.ed
+        ed, tool = self.ed, self.tool
         recs = dict(ed["recs"])
-        if self.tool == "BEVEL":                           # (the new face looks like the side it was cut from)
+        if tool in ("BEVEL", "EXTRUDE"):                   # (the new faces look like the side they came from)
             recs[CUTTER_TAG + 1] = recs.get(ed["found"][1][2], recs[CUTTER_TAG])
         try:
-            write(ed["obj"], self.plan[0], recs, self.upm)
+            if tool == "DUP":
+                made = duplicate(ed["obj"], self.plan, self.upm)
+                for o in context.selected_objects:
+                    o.select_set(False)
+                for o in made:
+                    o.select_set(True)
+                context.view_layer.objects.active = made[-1]
+                self.report({"INFO"}, f"{len(made)} cop{'ies' if len(made) != 1 else 'y'} of {ed['obj'].name}")
+            else:
+                write(ed["obj"], self.plan[0], recs, self.upm)
+                self.report({"INFO"}, f"{NAMES[tool]}: {ed['obj'].name}")
         except ReferenceError:                             # (the object went meanwhile)
             self._start_over()
             return
         self.made += 1
-        self.report({"INFO"}, f"{NAMES[self.tool]}: {ed['obj'].name}")
         try:
-            bpy.ops.ed.undo_push(message=NAMES[self.tool])
+            bpy.ops.ed.undo_push(message=NAMES[tool])
         except RuntimeError:
             pass
         self._start_over()

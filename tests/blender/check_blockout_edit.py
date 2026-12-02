@@ -179,7 +179,70 @@ def hollowed():
 steps += key("H") + move(232, 32, 64) + [lambda: check(op().hot is not None, "H: the shape under the mouse lights up")]
 steps += click(232, 32, 64) + [lambda: None, lambda: ev("LEFTMOUSE", "PRESS", *spot(232, 32, 64)),
                                lambda: ev("LEFTMOUSE", "RELEASE", *spot(232, 32, 64)), hollowed]
-steps += key("H") + [lambda: check(op().tool == "DRAW", "the same key again goes back to drawing"),
+# ---- D: B copied 256 along x, two more in between (the wheel twice)
+def wheel(up):
+    return [lambda: ev("WHEELUPMOUSE" if up else "WHEELDOWNMOUSE", "PRESS", *spot(488, 32, 64))]
+
+
+def copied():
+    made = sorted((o for o in bpy.data.objects if o.name.startswith("B.")), key=lambda o: o.matrix_world.translation.x)
+    xs = [round(o.matrix_world.translation.x * upm(), 2) for o in made]
+    print("EDIT      copies at", xs)
+    check(len(made) == 3 and all(abs(x - w) < 0.05 for x, w in zip(xs, (256 / 3, 512 / 3, 256))),
+          "D: a copy where it was placed and two evenly in between")
+    check(all(blockgrid.is_blockout(o) and o.data is not bpy.data.objects["B"].data for o in made),
+          "D: the copies are blockout objects with their own mesh")
+
+
+steps += key("D") + click(232, 32, 64) + move(360, 32, 64) + move(488, 32, 64)
+steps += [lambda: check(abs(op().amount - 256) < 1e-3, f"D: the copy follows the mouse on the grid ({op().amount:g})")]
+steps += wheel(True) + wheel(True) + wheel(True) + wheel(False)
+steps += [lambda: check(op().copies == 2 and len(op().plan) == 3, f"D: the wheel sets the copies in between ({op().copies})")]
+steps += [lambda: ev("LEFTMOUSE", "PRESS", *spot(488, 32, 64)), lambda: ev("LEFTMOUSE", "RELEASE", *spot(488, 32, 64)), copied]
+
+# ---- E: the top of A's far half (x 64..128) pulled up 32 as a new brush
+def extruded():
+    pts = A()
+    high = [q for q in pts if abs(q.z - 128) < 0.05]
+    print("EDIT      after the extrude:", len(pts), "corners,", len(high), "at 128")
+    check(len(pts) == 26 and len(high) == 4 and all(q.x > 63.9 for q in high), "E: a new brush on that face, 32 tall")
+
+
+steps += key("E") + click(96, 32, 96) + move(96, 32, 112) + move(96, 32, 128)
+steps += [lambda: check(abs(op().amount - 32) < 1e-3 and op().plan is not None, f"E: it follows the mouse on the grid ({op().amount:g})")]
+steps += [lambda: ev("LEFTMOUSE", "PRESS", *spot(96, 32, 128)), lambda: ev("LEFTMOUSE", "RELEASE", *spot(96, 32, 128)), extruded]
+
+# ---- M then 1: a corner of the first copy of B... of a new block C, moved 16 along its top; M then 2: an edge
+def corner_moved():
+    pts = corners(bpy.data.objects["C"])
+    check(has(pts, -184, -200, 64) and not has(pts, -200, -200, 64), "M 1: the corner went to the grid point under the mouse")
+    check(len(pts) == 8, f"M 1: still one brush of 8 corners ({len(pts)})")
+
+
+def edge_moved():
+    pts = corners(bpy.data.objects["C"])
+    print("EDIT      C:", sorted((round(q.x, 1), round(q.y, 1), round(q.z, 1)) for q in pts))
+    check(has(pts, -152, -200, 64) and has(pts, -152, -136, 64) and not has(pts, -136, -136, 64),
+          "M 2: the edge moved 16 in on the grid")
+
+
+def make_c():
+    n, u, v = frame_for(Vector((0, 0, 1)))
+    add_shape(bpy.context, Drawn("BLOCK", n, u, v, 0.0, -200, -200, -136, -136, 64, upm())).name = "C"
+    bpy.context.view_layer.update()
+
+
+steps += [make_c, lambda: None] + key("M") + key("ONE")
+steps += [lambda: check(op().tool == "MOVE" and op().sub == "CORNER", "M then 1: corners")]
+steps += move(-197, -197, 64) + [lambda: check(op().hot is not None, f"M 1: the corner near the mouse lights up ({op().edit_text})")]
+steps += click(-197, -197, 64) + move(-190, -200, 64) + move(-184, -200, 64)
+steps += [lambda: check(op().plan is not None, f"M 1: it shows before the click ({op().edit_text})")]
+steps += [lambda: ev("LEFTMOUSE", "PRESS", *spot(-184, -200, 64)), lambda: ev("LEFTMOUSE", "RELEASE", *spot(-184, -200, 64)), corner_moved]
+steps += key("TWO") + move(-139, -168, 64) + [lambda: check(op().hot is not None and op().sub == "EDGE", f"M 2: the edge near the mouse lights up ({op().edit_text})")]
+steps += click(-139, -168, 64) + move(-147, -168, 64) + move(-155, -168, 64)
+steps += [lambda: check(op().plan is not None, f"M 2: it shows before the click ({op().edit_text})")]
+steps += [lambda: ev("LEFTMOUSE", "PRESS", *spot(-155, -168, 64)), lambda: ev("LEFTMOUSE", "RELEASE", *spot(-155, -168, 64)), edge_moved]
+steps += key("ESC") + [lambda: check(op() is not None and op().tool == "DRAW", "Esc in a changing tool goes back to drawing"),
                      lambda: check(drawbrush._draw["error"] is None, f"the overlay draws with no error ({drawbrush._draw['error']})")]
 
 
