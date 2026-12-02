@@ -1,5 +1,5 @@
 """The blockout tool's changing tools, driven with simulated mouse and keys in a Blender window: M move a side,
-K cut along a line, B bevel an edge, H hollow.
+C cut along a line, B bevel an edge, H hollow.
 
     blender --factory-startup --enable-event-simulate --python tests/blender/check_blockout_edit.py
 
@@ -142,17 +142,17 @@ steps += click(64, 32, 64) + move(64, 32, 80) + move(64, 32, 96)
 steps += [lambda: check(abs(op().amount - 32) < 1e-3 and op().plan is not None, f"M: it follows the mouse on the grid ({op().amount:g})")]
 steps += [lambda: ev("LEFTMOUSE", "PRESS", *spot(64, 32, 96)), lambda: ev("LEFTMOUSE", "RELEASE", *spot(64, 32, 96)), moved]
 
-# ---- K: A cut in two along x = 64, straight down from its top
+# ---- C: A cut in two along x = 64, straight down from its top
 def cut():
     pts = A()
     mid = [q for q in pts if abs(q.x - 64) < 0.05]
-    check(len(pts) == 16 and len(mid) == 8, f"K: the block is two brushes, cut at the line ({len(pts)} corners, {len(mid)} on the cut)")
+    check(len(pts) == 16 and len(mid) == 8, f"C: the block is two brushes, cut at the line ({len(pts)} corners, {len(mid)} on the cut)")
     b = corners(bpy.data.objects["B"])
-    check(len(b) == 8, "K: the other block is not cut")
+    check(len(b) == 8, "C: the other block is not cut")
 
 
-steps += key("K") + click(64, 16, 96) + move(64, 32, 96) + move(64, 48, 96)
-steps += [lambda: check(op().plan is not None, "K: the cut shows before the second click")]
+steps += key("C") + click(64, 16, 96) + move(64, 32, 96) + move(64, 48, 96)
+steps += [lambda: check(op().plan is not None, "C: the cut shows before the second click")]
 steps += [lambda: ev("LEFTMOUSE", "PRESS", *spot(64, 48, 96)), lambda: ev("LEFTMOUSE", "RELEASE", *spot(64, 48, 96)), cut]
 
 # ---- B: the top edge of A at x = 0 cut off flat, 16 back

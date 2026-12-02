@@ -1,7 +1,7 @@
 """Blockout: changing shapes already drawn, from inside the blockout tool (drawbrush.py).
 
     M  move a side      hover a side (all the object's faces in that plane light up), click, move, click
-    K  cut              click two points on a face: the object is cut along that line, straight in from the face
+    C  cut              click two points on a face: the object is cut along that line, straight in from the face
     H  hollow           hover a shape (all of it lights up), click, move for the wall thickness, click
     B  bevel            hover an edge, click, move for its size, click (a flat cut across the corner)
 
@@ -23,7 +23,7 @@ from mathutils import Vector
 
 from . import blockgrid
 
-TOOLS = {"M": "MOVE", "K": "CUT", "H": "HOLLOW", "B": "BEVEL"}
+TOOLS = {"M": "MOVE", "C": "CUT", "H": "HOLLOW", "B": "BEVEL"}
 NAMES = {"MOVE": "Move a side", "CUT": "Cut", "HOLLOW": "Hollow", "BEVEL": "Bevel"}
 EPS = 0.05                    # (game units: planes this near are the same plane)
 
