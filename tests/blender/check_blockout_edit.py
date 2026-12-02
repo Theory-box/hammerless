@@ -255,9 +255,9 @@ def rmb(**mods):
 
 
 def hidden():
-    me = bpy.data.objects["A"].data
-    n = sum(p.hide for p in me.polygons)
-    check(n == 6 and len(me.polygons) > 6, f"Shift+right click: that brush's faces are hidden, the rest are not ({n})")
+    gone = [o for o in bpy.data.objects if o.get("hl_hidden_brush") is not None]
+    check(len(gone) == 1 and not gone[0].visible_get() and len(gone[0].data.vertices) == 8 and len(A()) == 18,
+          f"Shift+right click: that brush is an object of its own, hidden; the rest stay ({len(gone)}, {len(A())} corners)")
     check(op() is not None and op().tool == "DRAW", "the tool is still on")
 
 
@@ -267,7 +267,9 @@ def through():
 
 
 def shown():
-    check(not any(p.hide for p in bpy.data.objects["A"].data.polygons), "Alt+right click: every brush is shown again")
+    gone = [o for o in bpy.data.objects if o.get("hl_hidden_brush") is not None or o.name.endswith(".hidden")]
+    check(not gone and len(A()) == 26 and bpy.data.objects["A"].visible_get(),
+          f"Alt+right click: the brush is shown again, back in its object ({len(A())} corners)")
 
 
 def deleted():

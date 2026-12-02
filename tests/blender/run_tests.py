@@ -1103,6 +1103,32 @@ def test_draw_brush_results():
     assert {m.name for m in wall.data.materials if m} == {"plaster"}       # (the doorway's faces: the wall's own)
 
 
+def test_blockout_hidden_brush_is_built():
+    # stairs (a brush per step); one step hidden with the tool (Shift+right click) is still in the map, and
+    # Alt+right click's show-all puts it back in its object
+    reset_scene()
+    from mathutils import Vector
+    from hammerless.blender import blockedit
+    from hammerless.blender.drawbrush import Drawn, add_shape, frame_for
+    upm = bpy.context.scene.hammerless.units_per_meter
+    n, u, v = frame_for(Vector((0, 0, 1)))
+    obj = add_shape(bpy.context, Drawn("STAIRS", n, u, v, 0.0, 0, 0, 64, 64, 64, upm, lined=True))
+    bpy.context.view_layer.update()
+    corners = len(obj.data.vertices)
+    blocks, log = export()
+    steps = len(world_solids(blocks)) if blocks else 0
+    assert steps >= 3 + 6 and corners >= 3 * 8, (steps, corners, log)      # (the solids: the steps and the sky shell's six)
+    gone = blockedit.hide_brush(obj, upm, Vector((0, 0, 1)), 64.0, Vector((63, 32, 64)))
+    assert gone is not None and gone is not obj and not gone.visible_get(), "the top step is hidden as its own object"
+    assert len(obj.data.vertices) == corners - 8 and len(gone.data.vertices) == 8
+    blocks, log = export()
+    assert blocks and len(world_solids(blocks)) == steps, (len(world_solids(blocks)) if blocks else None, log)
+    assert blockedit.show_all(bpy.context, upm) == 1
+    assert len(obj.data.vertices) == corners and not [o for o in bpy.data.objects if o.name.endswith(".hidden")]
+    blocks, log = export()
+    assert blocks and len(world_solids(blocks)) == steps, log
+
+
 def test_blockout_shapes_are_brushes():
     # every blockout shape, drawn on the floor: one closed part per convex piece, facing out, where it was drawn,
     # and the map compiler's own check (convex brushes) has nothing to say about any of them
@@ -2877,6 +2903,8 @@ def test_flow_warnings_stale_and_actionable():
 
 def main():
     tests = [(n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)]
+    only = os.environ.get("HL_TEST", "")           # (HL_TEST=part of a name: only the tests with it)
+    tests = [(n, f) for n, f in tests if only in n]
     failed = 0
     for name, fn in tests:
         try:

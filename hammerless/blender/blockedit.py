@@ -276,53 +276,57 @@ def duplicate(obj, offsets, upm: float) -> list:
     return out
 
 
-def brush_faces(me, index: int) -> list:
-    """The faces of the brush (the mesh's loose part) a face belongs to."""
-    by_vert = {}
-    for p in me.polygons:
-        for v in p.vertices:
-            by_vert.setdefault(v, []).append(p.index)
-    seen, todo = {index}, [index]
-    while todo:
-        for v in me.polygons[todo.pop()].vertices:
-            for other in by_vert[v]:
-                if other not in seen:
-                    seen.add(other)
-                    todo.append(other)
-    return sorted(seen)
+HIDDEN = "hl_hidden_brush"       # (on the object a hidden brush was put in: the name of the object it came from)
 
 
-def hide_brush(obj, index: int) -> int:
-    """The brush a face belongs to, hidden in the view (it is still part of the map). Returns its face count."""
-    me = obj.data
-    faces = brush_faces(me, index)
-    verts = set()
-    for i in faces:
-        me.polygons[i].hide = True
-        verts.update(me.polygons[i].vertices)
-    for e in me.edges:
-        if e.vertices[0] in verts and e.vertices[1] in verts:
-            e.hide = True
-    for v in verts:
-        me.vertices[v].hide = True
-    me.update()
-    blockgrid.touch()
-    return len(faces)
+def hide_brush(obj, upm: float, n, d, point):
+    """The brush of the object whose side (n, d) the point is on, hidden: it becomes an object of its own, hidden
+    in the view (hidden faces of a mesh still show outside Edit Mode) and still built into the map (extract.py
+    builds objects that carry HIDDEN). An object that is one brush is hidden as it is. Returns the hidden object,
+    or None when the brush cannot be told apart."""
+    parts, recs = brushes(obj, upm)
+    found = find_piece(parts, n, d, point)
+    if len(parts) <= 1:
+        obj[HIDDEN] = ""
+        obj.hide_set(True)
+        blockgrid.touch()
+        return obj
+    if found is None:
+        return None
+    new = obj.copy()
+    new.data = obj.data.copy()
+    new.name = obj.name + ".hidden"
+    for c in (obj.users_collection or [bpy.context.collection]):
+        c.objects.link(new)
+    write(new, [parts[found[0]][2]], recs, upm)
+    write(obj, [raw for i, (_s, _c, raw) in enumerate(parts) if i != found[0]], recs, upm)
+    new[HIDDEN] = obj.name
+    bpy.context.view_layer.update()
+    new.hide_set(True)
+    return new
 
 
-def show_all(context) -> int:
-    """Every hidden brush of every blockout object shown again. Returns how many objects had some."""
+def show_all(context, upm: float) -> int:
+    """Every hidden brush shown again, back in the object it came from when that is still there. Returns how
+    many."""
+    from .brushtools import CUTTER_TAG, _Side, read_brushes
     n = 0
-    for obj in context.view_layer.objects:
-        if not blockgrid.is_blockout(obj):
+    for obj in list(context.view_layer.objects):
+        if obj.type != "MESH" or obj.get(HIDDEN) is None:
             continue
-        me = obj.data
-        if not any(p.hide for p in me.polygons):
-            continue
-        for part in (me.polygons, me.edges, me.vertices):
-            part.foreach_set("hide", [False] * len(part))
-        me.update()
+        home = bpy.data.objects.get(obj[HIDDEN]) if obj[HIDDEN] else None
+        obj.hide_set(False)
+        del obj[HIDDEN]
         n += 1
+        if home is None or home is obj or not blockgrid.is_blockout(home) or home.name not in context.view_layer.objects:
+            continue
+        context.view_layer.update()
+        blockgrid.touch()
+        recs = {CUTTER_TAG: _Side(home.active_material, None, False)}
+        mine, recs = read_brushes(home, upm, 0, recs)
+        theirs, recs = read_brushes(obj, upm, 0, recs)
+        write(home, [raw for _s, _c, raw in mine + theirs], recs, upm)
+        bpy.data.objects.remove(obj, do_unlink=True)
     blockgrid.touch()
     return n
 
@@ -334,8 +338,8 @@ class EditTools:
     def _brush_click(self, context, event, what: str) -> None:
         """Ctrl / Shift / Alt + right click: delete the brush under the mouse, hide it, show every hidden one."""
         if what == "SHOW":
-            n = show_all(context)
-            self.report({"INFO"}, f"Hidden brushes shown again in {n} object{'s' if n != 1 else ''}" if n
+            n = show_all(context, self.upm)
+            self.report({"INFO"}, f"{n} hidden brush{'es' if n != 1 else ''} shown again" if n
                         else "No brush is hidden")
         else:
             origin, direction = self._ray(context, event)
@@ -346,9 +350,10 @@ class EditTools:
                 return
             name = obj.name
             if what == "HIDE":
-                if not 0 <= index < len(obj.data.polygons):
+                m = Vector(normal).normalized()
+                if hide_brush(obj, self.upm, m, (Vector(loc) * self.upm).dot(m), Vector(loc) * self.upm) is None:
+                    self.report({"WARNING"}, "That brush cannot be told apart from the rest of its object")
                     return
-                hide_brush(obj, index)
                 self.report({"INFO"}, f"A brush of {name} hidden (Alt+right click: show all)")
             else:
                 parts, recs = brushes(obj, self.upm)
