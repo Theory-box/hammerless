@@ -13,8 +13,8 @@ F = flip (stairs and ramps climb the other way, a wall's thickness goes to its o
 line's first point to its second);
 [ ] = grid size; Shift = off the grid; Ctrl held at a block's first click = carve it (it shows red; blocks only); right mouse or Backspace = drop the shape being drawn; Esc = leave the tool.
 Alt+click a face = draw on that face's grid from then on (its plane, carried on past its edges, lined up with its
-longest edge and one of its corners), whatever is under the mouse; Alt+right click = back to the surface under the
-mouse and the world's grid.
+longest edge and one of its corners), whatever is under the mouse; Alt+right click, or Alt+click on empty space = back to the
+surface under the mouse and the world's grid.
 Ctrl held while drawing the footprint (its first corner too) = the corner goes to what the mouse is on: a corner of another brush (both
 ways), an edge (only across the edge: along it the corner still follows the mouse on the grid) or a face (flush
 with it). While the height is set a ruler stands on the shape's nearest corner (a tick per grid step, numbered every
@@ -379,8 +379,12 @@ class HL_OT_draw_brush(bpy.types.Operator):
         origin, direction = self._ray(context, event)
         dg = context.evaluated_depsgraph_get()
         hit, loc, normal, index, obj, matrix = context.scene.ray_cast(dg, origin, direction)
-        if not hit:
-            self.report({"WARNING"}, "Alt+click a face to draw on its grid")
+        if not hit:                                   # (empty space: back to the world's grid)
+            if self.plane is not None:
+                self.plane = None
+                self.report({"INFO"}, "Back to the world's grid")
+            else:
+                self.report({"INFO"}, "Alt+click a face to draw on its grid")
             return
         n, wu, wv = frame_for(Vector(normal))
         u, corner = None, Vector(loc)
