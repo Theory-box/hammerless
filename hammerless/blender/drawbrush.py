@@ -14,7 +14,7 @@ hollow, bevel an edge, duplicate, extrude a face. Esc in one of those = back to 
 Keys: click = start, move + click = the line, move + click = the width, move + click = the height. 1-9 or Tab = the shape;
 F = flip (stairs and ramps climb the other way, a wall's thickness goes to its other side; they climb from the
 line's first point to its second);
-[ ] = grid size; Shift = off the grid; Ctrl held at a block's first click = carve it (it shows red; blocks only); right mouse or Backspace = drop the shape being drawn; Esc = leave the tool.
+[ ] = grid size; Shift = off the grid; a tap of Ctrl = cutter mode on or off (shapes drawn in it are cutters: blockcut.py; the tools then change cutters only); right mouse or Backspace = drop the shape being drawn; Esc = leave the tool.
 Alt+click a face = draw on that face's grid from then on (its plane, carried on past its edges, lined up with its
 longest edge and one of its corners), whatever is under the mouse; Alt+click on empty space = back to the
 surface under the mouse and the world's grid. Ctrl+right click = delete the brush under the mouse (one brush of
@@ -34,6 +34,7 @@ The view moves as usual (middle mouse, wheel, numpad)."""
 from __future__ import annotations
 
 import math
+import time
 
 import blf
 import bpy
@@ -47,7 +48,7 @@ from mathutils import Vector
 from mathutils.geometry import intersect_line_plane
 
 from ..core import blockshapes as bs
-from . import blockedit, blockgrid
+from . import blockcut, blockedit, blockgrid
 
 GRIDS = (1, 2, 4, 8, 16, 32, 64, 128)
 MAX_HEIGHT = 16384.0          # (game units: half the height of a Source map)
@@ -352,7 +353,8 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
     bl_options = {"REGISTER", "UNDO"}
     mode: EnumProperty(name="Mode", default="ADD", items=[
         ("ADD", "Add", "A new brush object"),
-        ("CARVE", "Carve", "Cut the shape out of the brushes it touches (they become the convex pieces round it)")])
+        ("CARVE", "Cutter", "The shape is a cutter: it stays, as a wireframe, and is cut out of every blockout "
+                            "object it reaches. Move or delete it and the hole follows")])
     shape: EnumProperty(name="Shape", default="BLOCK", items=SHAPE_ITEMS)
     grid: IntProperty(name="Grid (units)", default=0, min=0, max=128, options={"SKIP_SAVE"},
                       description="0: the Blockout panel's grid")
@@ -889,7 +891,10 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         self.made = 0
         self.tool = "DRAW"                         # (or one of blockedit's: MOVE, CUT, HOLLOW, BEVEL, DUP, EXTRUDE)
         self.sub = "SIDE"                          # (what Move moves: a SIDE, an EDGE, a CORNER)
-        self.sticky = self.mode                    # (add, or carve when the tool was started from Carve; Ctrl carves one block)
+        self.sticky = self.mode                    # (ADD, or CARVE: cutter mode. A tap of Ctrl switches)
+        self.tap = None                            # (Ctrl went down: when, and where the mouse was)
+        if blockcut.cutters(context, self.upm):    # (things may have been moved since: the cuts as they are now)
+            blockcut.recut(context, self.upm)
         self.plane = None
         self.ou = self.ov = 0.0
         self.mouse_px = (0, 0)
@@ -932,12 +937,12 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             return
         if self.tool != "DRAW":
             context.area.header_text_set(
-                f"{self._edit_status()}   |   grid {self.grid} [ ]   M: move   C: cut   H: hollow   B: bevel   "
+                ("CUTTERS: " if self.sticky == "CARVE" else "") + f"{self._edit_status()}   |   grid {self.grid} [ ]   M: move   C: cut   H: hollow   B: bevel   "
                 "D: duplicate   E: extrude   Shift: off the grid   O: grid on blockouts   Ctrl+Z: undo   "
                 "Esc, right mouse or the same key: back to drawing")
             context.area.tag_redraw()
             return
-        what = bs.NAMES[self.shape] + (" (carve)" if self.mode == "CARVE" else "")
+        what = bs.NAMES[self.shape] + (" cutter" if self.mode == "CARVE" else "")
         d = self._drawn()
         taken = ("   (taken from under the mouse)" if self.level_from is not None
                  else "   Ctrl: snap to what the mouse is on")
@@ -984,7 +989,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                 else ": click to place   Ctrl: the height of what the mouse is on")
         context.area.header_text_set(
             f"{text}   |   grid {self.grid} [ ]   1-9 / Tab: shape   F: flip   M C H B D E: move, cut, hollow, bevel, duplicate, extrude   "
-            "O: grid on blockouts   Ctrl at a block's first click: carve, after it: snap to brushes   Shift: off the grid   Alt+click: grid from a face   Ctrl+Z: undo   right mouse: drop   Esc: done")
+            "O: grid on blockouts   tap Ctrl: cutters on / off   hold Ctrl: snap to brushes   Shift: off the grid   Alt+click: grid from a face   Ctrl+Z: undo   right mouse: drop   Esc: done")
         context.area.tag_redraw()
 
     def _end(self, context):
@@ -1033,6 +1038,24 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             if event.value == "PRESS":
                 return self._undo(context, redo=event.shift)
             return {"RUNNING_MODAL"}
+        if event.type in ("LEFT_CTRL", "RIGHT_CTRL"):
+            # (a tap of Ctrl, nothing clicked or pressed meanwhile: cutter mode on or off. Held, it snaps as ever)
+            if event.value == "PRESS" and not getattr(event, "is_repeat", False):
+                self.tap = (time.monotonic(), self.mouse_px)
+            elif event.value == "RELEASE" and self.tap is not None:
+                when, px = self.tap
+                self.tap = None
+                if (time.monotonic() - when < 0.5 and self.stage == "HOVER"
+                        and math.hypot(self.mouse_px[0] - px[0], self.mouse_px[1] - px[1]) < 12):
+                    self.sticky = "ADD" if self.sticky == "CARVE" else "CARVE"
+                    if self.tool == "HOLLOW":
+                        self.tool = "DRAW"
+                    self._start_over()
+                    self._status(context)
+                    return {"RUNNING_MODAL"}
+        elif event.type not in ("MOUSEMOVE", "INBETWEEN_MOUSEMOVE", "TIMER", "TIMER_REPORT", "NONE",
+                                "WINDOW_DEACTIVATE"):
+            self.tap = None
         if event.type in NAVIGATION:
             return {"PASS_THROUGH"}                    # (the view: orbit, pan, zoom, numpad views)
         if self.settings is not None and self.settings.grid != self.grid:
@@ -1096,10 +1119,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             self._status(context)
             return {"RUNNING_MODAL"}
         if self.stage == "HOVER":
-            # (Ctrl held when a block is started: that block is carved; let go afterwards.
-            # Blocks only: the other shapes are carved by starting the tool from the panel's Carve)
-            self.mode = "CARVE" if self.sticky == "CARVE" or (
-                event.ctrl and self.shape in ("BLOCK", "POLYGON")) else "ADD"
+            self.mode = self.sticky                    # (ADD, or CARVE in cutter mode)
             got = self._hover(context, event)
             self.marker = None
             self.face_box = None
@@ -1254,15 +1274,16 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             obj = add_shape(context, drawn, mat)
             if obj is not None:
                 self.made += 1
+                blockcut.recut(context, self.upm, objs=[obj])      # (drawn where a cutter is: cut by it)
                 self.report({"INFO"}, f"{bs.NAMES[self.shape]} {drawn.size_text()}: {len(drawn.pieces())} brush(es)")
         else:
-            n = carve_shape(context, drawn, mat)
-            self.made += bool(n)
-            skipped = carve_shape.skipped
-            self.report({"INFO"} if n else {"WARNING"},
-                        f"Carved {n} brush object{'s' if n != 1 else ''}" if n else
-                        (f"{skipped[0]} is not a blockout object, so it was not cut (Mark as Blockout in the "
-                         "Blockout panel makes it one)" if skipped else "The shape touches no blockout object"))
+            obj = add_shape(context, drawn, mat)       # (a cutter: it stays, and what it reaches is cut)
+            if obj is not None:
+                blockgrid.make_cutter(obj)
+                n = blockcut.recut(context, self.upm, boxes=[blockcut.box(obj)])
+                self.made += 1
+                self.report({"INFO"}, f"Cutter {drawn.size_text()}: it cuts {n} blockout object{'s' if n != 1 else ''}"
+                            if n else f"Cutter {drawn.size_text()}: it reaches no blockout object yet")
         if not (self.settings.keep_drawing if self.settings is not None else self.keep):
             self._end(context)
             return {"FINISHED"}
@@ -1456,7 +1477,7 @@ class HL_PT_blockout(bpy.types.Panel):
             op = grid.operator("hammerless.draw_brush", text=f"{(i + 1) % 10}  {name}")
             op.shape, op.mode = key, "ADD"
         row = layout.row(align=True)
-        op = row.operator("hammerless.draw_brush", text="Carve a Shape Out", icon="MOD_BOOLEAN")
+        op = row.operator("hammerless.draw_brush", text="Draw Cutters", icon="MOD_BOOLEAN")
         op.shape, op.mode = "BLOCK", "CARVE"
         col = layout.column(align=True)
         col.scale_y = 0.8
@@ -1471,7 +1492,7 @@ class HL_PT_blockout(bpy.types.Panel):
         col.label(text="H hollow, B bevel, D duplicate, E extrude")
         col.label(text="Alt+click a face: draw on its grid")
         col.label(text="Alt+right click: back to normal")
-        col.label(text="Ctrl at a block's first click: carve it")
+        col.label(text="Tap Ctrl: cutters (holes that stay editable)")
         col.label(text="Ctrl after it: snap to the brush you point at")
         col.label(text="Shift: off the grid")
         row = layout.row(align=True)

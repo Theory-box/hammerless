@@ -47,20 +47,21 @@ def _uv_map(pts, uvs):
     return None
 
 
-def read_brushes(obj, scale: float, tag0: int = 0, records=None):
+def read_brushes(obj, scale: float, tag0: int = 0, records=None, mesh=None):
     """The object's loose parts as plane sets in game units: [(sides, convex, raw)], sides [(n, d, tag)], raw a
     Piece of the part's own faces (kept as it is when the part isn't convex); records[tag] = _Side. Uses the mesh
-    itself (not modifiers)."""
+    itself (not modifiers). mesh: read this mesh as if it were the object's (blockcut.py: its shape before the
+    cutters)."""
     from ..core.csg import Piece
     from ..core.csg import plane_from_points
     from .extract import PAINTED, _loose_parts
     records = records if records is not None else {}
     bm = bmesh.new()
-    bm.from_mesh(obj.data)
+    bm.from_mesh(mesh if mesh is not None else obj.data)
     mw = obj.matrix_world
     uv = bm.loops.layers.uv.active
     painted = bm.faces.layers.int.get(PAINTED)
-    slots = [s.material for s in obj.material_slots]
+    slots = [s.material for s in obj.material_slots] if mesh is None else list(mesh.materials)
     out = []
     try:
         for part in _loose_parts(bm):
@@ -95,15 +96,16 @@ def read_brushes(obj, scale: float, tag0: int = 0, records=None):
     return out, records
 
 
-def write_brushes(obj, pieces, records, scale: float) -> None:
-    """The object's mesh made of these pieces (each a loose part), materials and UVs from the records."""
+def write_brushes(obj, pieces, records, scale: float, mesh=None) -> None:
+    """The object's mesh made of these pieces (each a loose part), materials and UVs from the records. mesh: write
+    this mesh instead, as if it were the object's."""
     from .extract import PAINTED
-    me = obj.data
+    me = mesh if mesh is not None else obj.data
     inv = obj.matrix_world.inverted()
     slot_of = {}
-    for i, s in enumerate(obj.material_slots):
-        if s.material is not None and s.material not in slot_of:
-            slot_of[s.material] = i
+    for i, mat in enumerate([s.material for s in obj.material_slots] if mesh is None else list(mesh.materials)):
+        if mat is not None and mat not in slot_of:
+            slot_of[mat] = i
     bm = bmesh.new()
     uv = bm.loops.layers.uv.new("UVMap") if records and any(r.uv for r in records.values()) else None
     painted = bm.faces.layers.int.new(PAINTED) if any(r.painted for r in records.values()) else None

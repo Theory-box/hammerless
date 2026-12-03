@@ -1129,6 +1129,29 @@ def test_blockout_hidden_brush_is_built():
     assert blocks and len(world_solids(blocks)) == steps, log
 
 
+def test_blockout_cutter_is_not_built():
+    # a wall with a cutter through it: the map has the wall's pieces round the hole, not the cutter; with the
+    # cutter gone and the wall cut again, it is one brush
+    reset_scene()
+    from mathutils import Vector
+    from hammerless.blender import blockcut, blockgrid
+    from hammerless.blender.drawbrush import Drawn, add_shape, frame_for
+    upm = bpy.context.scene.hammerless.units_per_meter
+    n, u, v = frame_for(Vector((0, 0, 1)))
+    wall = add_shape(bpy.context, Drawn("BLOCK", n, u, v, 0.0, 0, 0, 256, 16, 128, upm))
+    cutter = add_shape(bpy.context, Drawn("BLOCK", n, u, v, 0.0, 96, -8, 160, 24, 64, upm))
+    blockgrid.make_cutter(cutter)
+    assert blockcut.recut(bpy.context, upm) == 1 and blockcut.source(wall) is not None
+    pieces = len(blockcut.read(wall, upm)[0]), len(wall.data.vertices) // 8
+    assert pieces == (1, 3), pieces                 # (one brush before the cutter, three round the doorway)
+    blocks, log = export()
+    assert blocks and len(world_solids(blocks)) == 3 + 6, (len(world_solids(blocks)) if blocks else None, log)
+    bpy.data.objects.remove(cutter, do_unlink=True)
+    assert blockcut.recut(bpy.context, upm) == 1 and blockcut.source(wall) is None and len(wall.data.vertices) == 8
+    blocks, log = export()
+    assert blocks and len(world_solids(blocks)) == 1 + 6, log
+
+
 def test_blockout_shapes_are_brushes():
     # every blockout shape, drawn on the floor: one closed part per convex piece, facing out, where it was drawn,
     # and the map compiler's own check (convex brushes) has nothing to say about any of them
@@ -1149,6 +1172,8 @@ def test_blockout_shapes_are_brushes():
         x = -640 + 256 * (i % 5)
         y = -256 + 512 * (i // 5)
         d = Drawn(key, n, u, v, 0.0, x, y, x + 192, y + 96, 128, upm, sz)
+        if key == "POLYGON":                           # (its corners are the drawing's: a pentagon in that box)
+            d.poly = [(x, y), (x + 192, y), (x + 192, y + 64), (x + 96, y + 96), (x, y + 64)]
         obj = add_shape(bpy.context, d)
         assert obj is not None, key
         bm = bmesh.new()

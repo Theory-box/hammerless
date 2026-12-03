@@ -1,7 +1,7 @@
 """Blockout: changing shapes already drawn, from inside the blockout tool (drawbrush.py).
 
     M  move             hover, click, move, click. 3 (as it starts): a side, every face of the object in that plane;
-                        2: an edge; 1: a corner. An edge or a corner moves on the grid of the face it was picked on
+                        2: an edge; 1: a corner; 4: a whole brush. An edge or a corner moves on the grid of the face it was picked on
     C  cut              click two points on a face: the object is cut along that line, straight in from the face
     H  hollow           hover a shape (all of it lights up), click, move for the wall thickness, click
     B  bevel            hover an edge, click, move for its size, click (a flat cut across the corner)
@@ -31,8 +31,8 @@ from . import blockgrid
 
 TOOLS = {"M": "MOVE", "C": "CUT", "H": "HOLLOW", "B": "BEVEL", "D": "DUP", "E": "EXTRUDE"}
 NAMES = {"MOVE": "Move", "CUT": "Cut", "HOLLOW": "Hollow", "BEVEL": "Bevel", "DUP": "Duplicate", "EXTRUDE": "Extrude"}
-SUBS = ("CORNER", "EDGE", "SIDE")        # (Move's 1, 2, 3)
-SUB_NAMES = {"CORNER": "a corner", "EDGE": "an edge", "SIDE": "a side"}
+SUBS = ("CORNER", "EDGE", "SIDE", "BRUSH")        # (Move's 1, 2, 3, 4)
+SUB_NAMES = {"CORNER": "a corner", "EDGE": "an edge", "SIDE": "a side", "BRUSH": "a whole brush"}
 EPS = 0.05                    # (game units: planes this near are the same plane)
 MAX_COPIES = 64
 
@@ -52,23 +52,37 @@ def _inside(sides, p) -> bool:
 
 
 def brushes(obj, upm: float):
-    """(parts, records) of a blockout object (brushtools.read_brushes), kept until the scene next changes."""
-    from .brushtools import CUTTER_TAG, _Side, read_brushes
+    """(parts, records) of a blockout object or a cutter (brushtools.read_brushes), kept until the scene next
+    changes. Of an object cutters reach: its brushes before the cutters (blockcut.py), the ones that are changed."""
+    from . import blockcut
     got = blockgrid.frames(obj)
     if got is not None and "brushes" in got:
         return got["brushes"]
-    recs = {CUTTER_TAG: _Side(obj.active_material, None, False)}
-    out = read_brushes(obj, upm, 0, recs)
+    out = blockcut.read(obj, upm)
     if got is not None:
         got["brushes"] = out
     return out
 
 
 def write(obj, pieces, recs, upm: float) -> None:
+    """The object's brushes are these now. Of an object cutters reach, its brushes before the cutters; it is then
+    cut again. Of a cutter: everything near where it was and where it is now is cut again."""
+    from . import blockcut
     from .brushtools import write_brushes
+    pieces = [p for p in pieces if p is not None]
     if obj.data.users > 1:                             # (linked duplicates: only this one is changed)
         obj.data = obj.data.copy()
-    write_brushes(obj, [p for p in pieces if p is not None], recs, upm)
+    if blockgrid.is_cutter(obj):
+        before = blockcut.box(obj)
+        write_brushes(obj, pieces, recs, upm)
+        blockcut.recut(bpy.context, upm, boxes=[before, blockcut.box(obj)])
+    else:
+        src = blockcut.source(obj)
+        if src is not None and src.users > 1:          # (a copy of the object has the same one: this one's own)
+            src = src.copy()
+            obj[blockcut.UNCUT] = src
+        write_brushes(obj, pieces, recs, upm, mesh=src)
+        blockcut.recut(bpy.context, upm, objs=[obj])
     blockgrid.touch()
 
 
@@ -180,6 +194,21 @@ def plan_extrude(parts, face, n, d, amount: float, tag: int):
     if piece is None:
         return None
     return [raw for _s, _c, raw in parts] + [piece], [piece]
+
+
+def plan_shift(parts, index: int, way):
+    """Brush number index moved by way (game units, world), as it is: (all pieces, [the moved one]), or None."""
+    from ..core import csg
+    sides, convex, _raw = parts[index]
+    if not convex:
+        return None
+    new = [(n, d + n[0] * way[0] + n[1] * way[1] + n[2] * way[2], t) for n, d, t in sides]
+    piece = csg.intersect(new, new)
+    if piece is None:
+        return None
+    out = [raw for _s, _c, raw in parts]
+    out[index] = piece
+    return out, [piece]
 
 
 def plan_points(parts, index: int, moves):
@@ -309,7 +338,7 @@ def hide_brush(obj, upm: float, n, d, point):
 def show_all(context, upm: float) -> int:
     """Every hidden brush shown again, back in the object it came from when that is still there. Returns how
     many."""
-    from .brushtools import CUTTER_TAG, _Side, read_brushes
+    from . import blockcut
     n = 0
     for obj in list(context.view_layer.objects):
         if obj.type != "MESH" or obj.get(HIDDEN) is None:
@@ -322,9 +351,8 @@ def show_all(context, upm: float) -> int:
             continue
         context.view_layer.update()
         blockgrid.touch()
-        recs = {CUTTER_TAG: _Side(home.active_material, None, False)}
-        mine, recs = read_brushes(home, upm, 0, recs)
-        theirs, recs = read_brushes(obj, upm, 0, recs)
+        mine, recs = blockcut.read(home, upm)
+        theirs, recs = blockcut.read(obj, upm, recs)
         write(home, [raw for _s, _c, raw in mine + theirs], recs, upm)
         bpy.data.objects.remove(obj, do_unlink=True)
     blockgrid.touch()
@@ -335,8 +363,20 @@ def show_all(context, upm: float) -> int:
 class EditTools:
     """The tools, as part of the blockout tool's modal operator (drawbrush.HL_OT_draw_brush)."""
 
+    def _kind(self) -> str:
+        """What the tools change: the cutters in cutter mode, the blockout objects otherwise."""
+        return "CUTTER" if self.sticky == "CARVE" else "SOLID"
+
+    def _mine(self, obj) -> bool:
+        return blockgrid.is_cutter(obj) if self.sticky == "CARVE" else blockgrid.is_blockout(obj)
+
     def _brush_click(self, context, event, what: str) -> None:
-        """Ctrl / Shift / Alt + right click: delete the brush under the mouse, hide it, show every hidden one."""
+        """Ctrl / Shift / Alt + right click: delete the brush under the mouse, hide it, show every hidden one.
+        In cutter mode the brush is a cutter's (and cutters are not hidden)."""
+        from . import blockcut
+        if what == "HIDE" and self._kind() == "CUTTER":
+            self.report({"WARNING"}, "Cutters cannot be hidden")
+            return
         if what == "SHOW":
             n = show_all(context, self.upm)
             self.report({"INFO"}, f"{n} hidden brush{'es' if n != 1 else ''} shown again" if n
@@ -344,9 +384,10 @@ class EditTools:
         else:
             origin, direction = self._ray(context, event)
             dg = context.evaluated_depsgraph_get()
-            hit, loc, normal, index, obj, _m = blockgrid.cast(context, dg, origin, direction)
-            if not hit or not blockgrid.is_blockout(obj):
-                self.report({"WARNING"}, "Point at a brush of a blockout object")
+            hit, loc, normal, index, obj, _m = blockgrid.cast(context, dg, origin, direction, self._kind())
+            if not hit or not self._mine(obj):
+                self.report({"WARNING"}, "Point at a cutter" if self._kind() == "CUTTER"
+                            else "Point at a brush of a blockout object")
                 return
             name = obj.name
             if what == "HIDE":
@@ -366,7 +407,10 @@ class EditTools:
                 if left:
                     write(obj, left, recs, self.upm)
                 else:                                      # (its only brush: the object goes)
+                    was = blockcut.box(obj) if blockgrid.is_cutter(obj) else None
                     bpy.data.objects.remove(obj, do_unlink=True)
+                    if was is not None:                    # (a cutter: what it cut is whole again)
+                        blockcut.recut(context, self.upm, boxes=[was])
                     blockgrid.touch()
                 self.report({"INFO"}, f"A brush of {name} deleted")
         self.made += 1
@@ -389,12 +433,14 @@ class EditTools:
 
     def _edit_key(self, key: str) -> None:
         tool = TOOLS[key]
+        if tool == "HOLLOW" and self.sticky == "CARVE":    # (a hollow cutter cuts nothing more than a whole one)
+            return
         self.tool = "DRAW" if self.tool == tool else tool
         self.sub = "SIDE"
         self._start_over()
 
     def _edit_number(self, i: int) -> None:
-        """1, 2, 3 in a changing tool: Move's corner, edge, side."""
+        """1, 2, 3, 4 in a changing tool: Move's corner, edge, side, whole brush."""
         if self.tool == "MOVE" and i < len(SUBS) and self.stage == "HOVER":
             self.sub = SUBS[i]
             self._start_over()
@@ -409,10 +455,11 @@ class EditTools:
     def _edit_status(self) -> str:
         name = NAMES[self.tool]
         if self.tool == "MOVE":
-            name = f"Move {SUB_NAMES[self.sub]} (1 corner, 2 edge, 3 side)"
+            name = f"Move {SUB_NAMES[self.sub]} (1 corner, 2 edge, 3 side, 4 brush)"
         if self.stage == "HOVER":
             return {"MOVE": f"{name}: click " + {"SIDE": "a side of a blockout (every face of it in that plane moves)",
                                                  "EDGE": "an edge of a blockout",
+                                                 "BRUSH": "a brush (all of it moves, on the grid of the face clicked)",
                                                  "CORNER": "a corner of a blockout"}[self.sub],
                     "CUT": f"{name}: click where the cut starts on a blockout's face",
                     "HOLLOW": f"{name}: click a blockout",
@@ -484,8 +531,8 @@ class EditTools:
         self._edit_reset()
         origin, direction = self._ray(context, event)
         dg = context.evaluated_depsgraph_get()
-        hit, loc, normal, index, obj, matrix = blockgrid.cast(context, dg, origin, direction)
-        if not hit or not blockgrid.is_blockout(obj):
+        hit, loc, normal, index, obj, matrix = blockgrid.cast(context, dg, origin, direction, self._kind())
+        if not hit or not self._mine(obj):
             if hit and obj is not None:
                 self.edit_text = "not a blockout object"
             return
@@ -509,6 +556,13 @@ class EditTools:
             self.marker = (self.u * a + self.v * b + self.n * self.d0) / upm
             hot["a"], hot["b"] = a, b
             lines = []
+        elif tool == "MOVE" and self.sub == "BRUSH":
+            found = find_piece(parts, n, d, Vector(loc) * upm)
+            if found is None:
+                return
+            hot["index"] = found[0]
+            hot["a"], hot["b"] = self._face_frame(context, event, obj, index, normal, loc, snap)
+            lines = edges([parts[found[0]][2]], upm)
         elif tool == "EXTRUDE":
             found = find_piece(parts, n, d, Vector(loc) * upm)
             if found is None:
@@ -634,6 +688,12 @@ class EditTools:
                 self.plan = plan_move(parts, ed["n"], ed["d"], self.amount)
             self.edit_text = f"{self.amount:+g}" + ("" if self.plan is not None or abs(self.amount) < 1e-6
                                                     else "  (too far)")
+        elif tool == "MOVE" and self.sub == "BRUSH":
+            self.u, self.v, self.ou, self.ov = self.base[0].copy(), self.base[1].copy(), self.base[2], self.base[3]
+            way, da, db = self._across(context, event, snap, relative=False)
+            if way.length > 1e-6:
+                self.plan = plan_shift(parts, ed["index"], way)
+            self.edit_text = f"{da:+g}, {db:+g}"
         elif tool == "MOVE":
             self.u, self.v, self.ou, self.ov = self.base[0].copy(), self.base[1].copy(), self.base[2], self.base[3]
             way, da, db = self._across(context, event, snap, relative=False)
@@ -690,6 +750,7 @@ class EditTools:
         self.edit_lines = lines
 
     def _edit_apply(self, context) -> None:
+        from . import blockcut
         from .brushtools import CUTTER_TAG
         ed, tool = self.ed, self.tool
         recs = dict(ed["recs"])
@@ -698,6 +759,11 @@ class EditTools:
         try:
             if tool == "DUP":
                 made = duplicate(ed["obj"], self.plan, self.upm)
+                if blockgrid.is_cutter(ed["obj"]):         # (more cutters: what they reach is cut)
+                    context.view_layer.update()
+                    blockcut.recut(context, self.upm, boxes=[blockcut.box(o) for o in made])
+                else:                                      # (the copies are cut by what reaches them where they are)
+                    blockcut.recut(context, self.upm, objs=made)
                 for o in context.selected_objects:
                     o.select_set(False)
                 for o in made:

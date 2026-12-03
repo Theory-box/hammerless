@@ -70,6 +70,23 @@ def mark(obj, on: bool = True) -> None:
     _state["frames"] = {}
 
 
+CUTTER = "hl_cutter"            # (on a cutter object: blockcut.py)
+
+
+def is_cutter(obj) -> bool:
+    return obj is not None and obj.type == "MESH" and bool(obj.get(CUTTER))
+
+
+def make_cutter(obj) -> None:
+    """The object as a cutter: a wireframe, not a blockout object, not built into the map."""
+    mark(obj, False)
+    obj[CUTTER] = 1
+    obj.display_type = "WIRE"
+    obj.hide_render = True
+    obj.name = "Cutter"
+    obj.hammerless.role = "IGNORE"
+
+
 def _world(co, m):
     return co.reshape(-1, 3).astype(np.float64) @ m[:3, :3].T + m[:3, 3]
 
@@ -181,18 +198,22 @@ def frame_of(obj, index: int):
             float(got["o"][index][0]), float(got["o"][index][1]))
 
 
-def cast(context, dg, origin, direction):
-    """scene.ray_cast, past the faces that are hidden (a hidden brush is not there to point at)."""
+def cast(context, dg, origin, direction, kind: str = "SOLID"):
+    """scene.ray_cast, past the faces that are hidden (a hidden brush is not there to point at) and, kind "SOLID":
+    past the cutters (they are not there to draw on); kind "CUTTER": past everything but the cutters."""
     from mathutils import Vector
     origin, direction = Vector(origin), Vector(direction)
     got = (False, None, None, -1, None, None)
     for _ in range(64):
         got = context.scene.ray_cast(dg, origin, direction)
         hit, loc, _n, index, obj, _m = got
-        if not hit or obj is None or obj.type != "MESH":
+        if not hit:
             return got
-        me = obj.data
-        if not (0 <= index < len(me.polygons) and me.polygons[index].hide):
+        skip = is_cutter(obj) if kind == "SOLID" else not is_cutter(obj)
+        if not skip and obj is not None and obj.type == "MESH":
+            me = obj.data
+            skip = 0 <= index < len(me.polygons) and me.polygons[index].hide
+        if not skip:
             return got
         origin = Vector(loc) + direction.normalized() * 1e-4
     return (False, got[1], got[2], -1, None, got[5])
