@@ -99,7 +99,7 @@ elsewhere. G moves the selected components together. A face move affects only it
 brush by default; L during face movement toggles all coplanar faces in the same
 selected source objects. Copies are independent geometry, not linked instances.
 
-Edit actions follow selection type: E/C on a face, B on an edge, Shift+O and
+Edit actions follow selection type: E on a face, B on an edge, Shift+O and
 Shift+D on a whole brush. Hollow requires a selected brush. Single-component
 operations are hidden for a multiple selection; G and brush hide/isolate support
 multiple selections. Unsupported shortcuts are consumed without invoking Blender.
@@ -114,3 +114,7 @@ Leaving the tool hides its grid and all its cues; background cutter updates cont
 
 Next batch (requested, not implemented): make right-click mirror the active tool's
 available shortcut actions, including shape choices while drawing. Keep bottom hints.
+
+C starts a line cut from any Edit selection mode, without a prior selection. Click
+the start and end on the surface to cut through it. Esc leaves an active drawing
+tool before C. This is separate from Add/Subtract Boolean drawing.

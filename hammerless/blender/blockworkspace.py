@@ -42,7 +42,7 @@ def surface_shader():
     return _overlay_shader
 
 EDIT_ACTIONS={'EXTRUDE':{'SIDE'},'BEVEL':{'EDGE'},'HOLLOW':{'BRUSH'},
-              'DUPLICATE':{'BRUSH'},'DELETE':{'BRUSH'},'CUT':{'SIDE'},'HIDE':{'BRUSH'},'ISOLATE':{'BRUSH'}}
+              'DUPLICATE':{'BRUSH'},'DELETE':{'BRUSH'},'HIDE':{'BRUSH'},'ISOLATE':{'BRUSH'}}
 
 def available(action):
     if active is None: return False
@@ -541,7 +541,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             return {'RUNNING_MODAL'}
         edit_actions = {'MOVE':'MOVE','EXTRUDE':'EXTRUDE','BEVEL':'BEVEL','CUT':'CUT','HOLLOW':'HOLLOW','DUPLICATE':'DUP'}
         if owner and action in edit_actions:
-            if action!='MOVE' and len(self.selections)>1:
+            if action not in ('MOVE','CUT') and len(self.selections)>1:
                 self.report({'INFO'},'Select one component for this operation');return {'RUNNING_MODAL'}
             bpy.ops.hammerless.draw_brush('INVOKE_DEFAULT', mode='CARVE' if self.subtract else 'ADD',
                 workspace_scope=owner.name, workspace_edit=edit_actions[action], workspace_sub=self.component, workspace_drag=drag)

@@ -93,6 +93,13 @@ try:
     event=SimpleNamespace(type='X',value='PRESS',ctrl=False,alt=False,oskey=False)
     drawbrush.HL_OT_draw_brush._modal(fake,None,event)
     assert fake.constraint_axis=='X', 'Other selected side permits axis tangent to active top'
+    previous=ws.active
+    try:
+        for component in ('CORNER','EDGE','SIDE','BRUSH'):
+            ws.active=SimpleNamespace(owner=lambda:target,component=component,selected_hit=None,selections=[])
+            assert ws.available('CUT'),component
+            assert not ws.available('HOLLOW'),component
+    finally:ws.active=previous
     # Circular bevels preserve convexity and generate the requested number of cuts.
     s1=next(side for side in raw.sides if side[0][0]>.99)
     s2=next(side for side in raw.sides if side[0][2]>.99)
