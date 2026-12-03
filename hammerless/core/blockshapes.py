@@ -30,11 +30,15 @@ SHAPES = [
 ]
 NAMES = {key: name for key, name, _d in SHAPES}
 # (not in the tool's list any more, a Block does both; build() still makes them)
-NAMES.update({"WALL": "Wall", "FLOOR": "Floor"})
+NAMES.update({"WALL": "Wall", "FLOOR": "Floor", "ARCHHOLE": "Arch"})
+# what the blockout tool draws (its keys 1, 2, 3...) and, in cutter mode, what it cuts: there a doorway and a window
+# are holes of the Sizes' door and window, an arch the round hole itself (ARCHHOLE) and not the solid over it
+DRAWN = ("BLOCK", "POLYGON", "ARCH", "STAIRS", "RAMP", "CYLINDER", "ROOM")
+CUTTERS = ("BLOCK", "POLYGON", "DOORWAY", "WINDOW", "ARCH", "CYLINDER")
 # shapes that run along the drag (the rest fill the dragged rectangle)
-DIRECTED = ("WALL", "DOORWAY", "WINDOW", "ARCH", "STAIRS", "RAMP")
+DIRECTED = ("WALL", "DOORWAY", "WINDOW", "ARCH", "ARCHHOLE", "STAIRS", "RAMP")
 # of those, the ones whose width is Wall Thickness (not the rectangle's other side)
-WALLS = ("WALL", "DOORWAY", "WINDOW", "ARCH")
+WALLS = ("WALL", "DOORWAY", "WINDOW", "ARCH", "ARCHHOLE")
 NO_HEIGHT = ("FLOOR",)
 
 
@@ -188,6 +192,13 @@ def build(shape: str, length: float, width: float, height: float, s: Sizes | Non
         return _box(0, L, 0, W, -s.floor_thickness, 0)
     if shape in ("BLOCK", "WALL", "POLYGON"):          # (a polygon here is its box: its corners are the drawing's)
         return _box(0, L, 0, W, 0, H)
+    if shape == "ARCHHOLE":
+        # what an arch leaves open: the half ellipse standing on the box's bottom corners, reaching its top. Convex,
+        # so one brush (its points are not put on whole units: that could dent it)
+        n = max(2, int(s.arch_segments))
+        pts = [(0.0, 0.0)] + [(L / 2.0 * (1.0 - math.cos(math.pi * k / n)), H * math.sin(math.pi * k / n))
+                              for k in range(1, n)] + [(L, 0.0)]
+        return _across(pts, 0, W)
     if shape == "ARCH":
         # the top of an opening: the box drawn, less a half ellipse standing on its bottom corners and reaching its
         # top (or Arch Crown below it). A strip over each segment of the curve, from the curve up to the top.

@@ -187,24 +187,7 @@ def stairs():
     check(min(q.y for q in pts) > -64.05 and max(q.y for q in pts) < 0.05, "they are as wide as drawn")
 
 
-steps += key("SIX") + click(-200, -64) + click(-136, -64) + click(-136, 0) + click(-168, -32, 64) + [stairs, remember]
-
-# ---- a wall: a line at an angle, then straight to its height (its thickness is Wall Thickness)
-
-
-def wall():
-    b = new()
-    check(b is not None, "the wall is one new object")
-    if b is None:
-        return
-    thick = bpy.context.scene.hl_blockout.wall_thickness
-    want = math.hypot(96, 48) * thick * 96
-    check(volume(b) < want - 2.0 and volume(b) > want * 0.3,
-          f"a doorway along a slanted line, Wall Thickness thick ({volume(b):.0f} of {want:.0f})")
-
-
-steps += key("THREE") + click(-200, -200) + click(-104, -152) + stage("HEIGHT", "a doorway has no width step")
-steps += click(-152, -176, 96) + [wall, remember]
+steps += key("FOUR") + click(-200, -64) + click(-136, -64) + click(-136, 0) + click(-168, -32, 64) + [stairs, remember]
 
 # ---- an arch on the wall's face (y = 200): its top edge from x -32 to 32 at z 104, down to 80, through the wall
 
@@ -240,7 +223,7 @@ def arch():
     check(low and all(abs(abs(q.x) - 32) < 0.05 for q in low), "its round opening is at the bottom, its legs at the ends")
 
 
-steps += key("FIVE") + click(-32, 200, 104) + move(0, 200, 104) + click(32, 200, 104)
+steps += key("THREE") + click(-32, 200, 104) + move(0, 200, 104) + click(32, 200, 104)
 steps += stage("WIDTH", "an arch on a wall: after its top edge, how far down")
 steps += move(32, 200, 92) + move(32, 200, 80) + [lambda: None, shot]
 steps += [lambda: ev("LEFTMOUSE", "PRESS", *spot(32, 200, 80)), lambda: ev("LEFTMOUSE", "RELEASE", *spot(32, 200, 80)),

@@ -734,8 +734,8 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         self.stage = "HEIGHT"
         self.h = float(self.grid) if self.mode == "ADD" else -float(self.grid)
         self.through = None
-        if self._upright():
-            deep = -self.sz.wall_thickness
+        if self._upright() or self.mode == "CARVE":    # (an arch in a wall, a cutter: through what it is drawn on)
+            deep = -self.sz.wall_thickness if self._upright() else self.h
             obj = self.hit_obj
             try:
                 if obj is not None and obj.type == "MESH":
@@ -750,6 +750,8 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
 
     def _drawn(self, preview: bool = False):
         """The shape as drawn so far. preview: before its height is set, a grid cell tall (to show its footprint)."""
+        if self.preset is not None and self.stage == "HOVER":
+            return self.preset
         if self.a0 is None:
             return None
         h = self.h
@@ -759,7 +761,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             # (the arch's own up is from where the mouse came down to, back to the line; its thickness the depth)
             drop = self.b1 - self.b0
             way = -1.0 if drop < 0 else 1.0
-            return Drawn("ARCH", self.v * -way, self.u, self.n, -way * self.b1, self.a0, self.d0, self.a1,
+            return Drawn("ARCHHOLE" if self.mode == "CARVE" else "ARCH", self.v * -way, self.u, self.n, -way * self.b1, self.a0, self.d0, self.a1,
                          self.d0 + h, abs(drop), self.upm, self.sz, lined=True, own_width=True)
         return Drawn(self.shape, self.n, self.u, self.v, self.d0, self.a0, self.b0, self.a1, self.b1, h,
                      self.upm, self.sz, self.flip, lined=True, poly=self.poly if self.shape == "POLYGON" else None)
@@ -872,6 +874,8 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                 running.shape, running.mode = self.shape, self.mode
                 running.tool = "DRAW"
                 running.sticky = self.mode
+                if running.shape not in running._shapes():
+                    running.shape = "BLOCK"
                 running._start_over()
                 running._status(context)
                 return {"CANCELLED"}
@@ -893,6 +897,8 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         self.sub = "SIDE"                          # (what Move moves: a SIDE, an EDGE, a CORNER)
         self.sticky = self.mode                    # (ADD, or CARVE: cutter mode. A tap of Ctrl switches)
         self.tap = None                            # (Ctrl went down: when, and where the mouse was)
+        if self.shape not in self._shapes():
+            self.shape = "BLOCK"
         if blockcut.cutters(context, self.upm):    # (things may have been moved since: the cuts as they are now)
             blockcut.recut(context, self.upm)
         self.plane = None
@@ -930,6 +936,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         self.poly = None                               # (a Polygon's corners so far, (a, b) on the surface's grid)
         self.cand = None                               # (the corner under the mouse)
         self.closing = self.bad = False
+        self.preset = None                             # (cutter mode's doorway or window as it would be here)
         self._edit_reset()
         blockgrid.show_cutters(bpy.context, self.sticky == "CARVE")    # (cutters show in cutter mode only)
 
@@ -952,6 +959,9 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                                                              if self.plane is not None else "a surface")
             if self.shape == "ARCH" and self.marker is not None and self._upright():
                 text = f"{what} in a wall: click one end of its top edge"
+            if self.mode == "CARVE" and self.shape in ("DOORWAY", "WINDOW"):
+                text = (f"{what} {self.preset.size_text()}: click to put it there" if self.preset is not None
+                        else f"{what}: point at a wall, one click puts the hole through it (its size: the Sizes panel)")
         elif self.stage == "POLY":
             last = self.poly[-1]
             side = math.hypot(self.cand[0] - last[0], self.cand[1] - last[1]) if self.cand is not None else 0.0
@@ -1050,6 +1060,8 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                 if (time.monotonic() - when < 0.5 and self.stage == "HOVER"
                         and math.hypot(self.mouse_px[0] - px[0], self.mouse_px[1] - px[1]) < 12):
                     self.sticky = "ADD" if self.sticky == "CARVE" else "CARVE"
+                    if self.shape not in self._shapes():       # (not a shape of this mode)
+                        self.shape = "BLOCK"
                     if self.tool == "HOLLOW":
                         self.tool = "DRAW"
                     self._start_over()
@@ -1101,12 +1113,14 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                     self.settings.grid = self.grid
             elif event.type in NUMBER_KEYS and self.tool != "DRAW":
                 self._edit_number(NUMBER_KEYS.index(event.type))       # (Move: 1 corner, 2 edge, 3 side)
-            elif event.type in NUMBER_KEYS and NUMBER_KEYS.index(event.type) < len(SHAPE_KEYS):
-                self._shape_to(SHAPE_KEYS[NUMBER_KEYS.index(event.type)])
+            elif event.type in NUMBER_KEYS and NUMBER_KEYS.index(event.type) < len(self._shapes()):
+                self._shape_to(self._shapes()[NUMBER_KEYS.index(event.type)])
             elif event.type in blockedit.TOOLS and not event.ctrl and not event.alt:
                 self._edit_key(event.type)
             elif event.type == "TAB" and self.tool == "DRAW":
-                self._shape_to(SHAPE_KEYS[(SHAPE_KEYS.index(self.shape) + (-1 if event.shift else 1)) % len(SHAPE_KEYS)])
+                keys = self._shapes()
+                at = keys.index(self.shape) if self.shape in keys else 0
+                self._shape_to(keys[(at + (-1 if event.shift else 1)) % len(keys)])
             elif event.type == "O" and self.settings is not None:
                 self.settings.show_grid = not self.settings.show_grid
                 blockgrid.touch()
@@ -1125,6 +1139,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             got = self._hover(context, event)
             self.marker = None
             self.face_box = None
+            self.preset = None
             if got is not None:
                 loc, normal, obj, index = got
                 if self.plane is not None:
@@ -1145,7 +1160,14 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                     a, b = got[0], got[1]
                 self.marker = (self.u * a + self.v * b + self.n * self.d0) / self.upm
                 self.face_box = self._face_box(obj, index)
-                if click:
+                if self.mode == "CARVE" and self.shape in ("DOORWAY", "WINDOW"):
+                    # (a ready-sized hole: it shows on the wall under the mouse, one click puts it there)
+                    self.preset = self._opening(obj, loc, normal, snap)
+                    self.marker = None
+                    if click and self.preset is not None:
+                        self.hit_obj, self.hit_index = obj, index
+                        return self._place(context)
+                elif click:
                     self.hit_obj, self.hit_index = obj, index
                     self.base = (self.u.copy(), self.v.copy(), self.ou, self.ov)
                     self.pa, self.pb = self.qa, self.qb = a, b
@@ -1205,7 +1227,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             got = self._height_from(context, event) if event.ctrl else None
             self.level_from = None
             self.guide = None
-            still = self._upright() and math.hypot(self.mouse_px[0] - self.hold_px[0],
+            still = (self._upright() or self.through is not None) and math.hypot(self.mouse_px[0] - self.hold_px[0],
                                                    self.mouse_px[1] - self.hold_px[1]) < SNAP_PIXELS
             if got is not None:                        # (Ctrl: as high as what the mouse is on)
                 self.h, self.level_from = got
@@ -1214,7 +1236,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             elif abs(den) > 0.003:                     # (looking nearly straight along it, the mouse says nothing)
                 t = (e - b * dd) / den
                 self.guide = self._guide_for(t * self.upm) if snap else None
-                if snap and self.through is not None and self._upright() \
+                if snap and self.through is not None \
                         and abs(t * self.upm - self.through) <= max(GUIDE_REACH, float(self.grid)):
                     self.guide = ("Through the wall", self.through)
                 if self.guide is not None:             # (a height the game cares about: exactly it)
@@ -1225,6 +1247,34 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                 return self._place(context)
         self._status(context)
         return {"RUNNING_MODAL"}
+
+    def _shapes(self) -> tuple:
+        """The shapes of this mode, in the order of the keys 1, 2, 3..."""
+        return bs.CUTTERS if self.sticky == "CARVE" else bs.DRAWN
+
+    def _opening(self, obj, loc, normal, snap: bool):
+        """Cutter mode's Doorway and Window: the hole as it would be in the wall under the mouse, or None when
+        that is no wall. As wide and tall as the Sizes' door or window, through the wall. A door stands on the
+        wall's bottom, where the mouse is along it; a window is centred on the mouse. All on the grid."""
+        n = Vector(normal).normalized()
+        if abs(n.z) >= 0.5 or obj is None or obj.type != "MESH":
+            return None
+        u = Vector((0.0, 0.0, 1.0)).cross(n).normalized()
+        v = n.cross(u)                                 # (up the wall)
+        g = Vector(loc) * self.upm
+        d0 = g.dot(n)
+        door = self.shape == "DOORWAY"
+        wide = self.sz.door_width if door else self.sz.window_width
+        tall = self.sz.door_height if door else self.sz.window_height
+        me = blockcut.source(obj) or obj.data
+        pts = [(obj.matrix_world @ q.co) * self.upm for q in me.vertices]
+        if not pts:
+            return None
+        back = min(q.dot(n) for q in pts) - d0
+        deep = max(-MAX_HEIGHT, round(back, 3)) if back < -0.5 else -float(self.sz.wall_thickness)
+        a0 = _snap(g.dot(u), self.grid, snap) - wide / 2.0
+        b0 = round(min(q.dot(v) for q in pts), 3) if door else _snap(g.dot(v) - tall / 2.0, self.grid, snap)
+        return Drawn("BLOCK", n, u, v, d0, a0, b0, a0 + wide, b0 + tall, deep, self.upm, self.sz)
 
     def _shape_to(self, shape: str) -> None:
         """Another shape. One being drawn carries on as the new shape, except to or from a polygon (its corners are
@@ -1331,6 +1381,19 @@ class HL_OT_blockout_player(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class HL_OT_blockout_apply(bpy.types.Operator):
+    bl_idname = "hammerless.blockout_apply"
+    bl_label = "Apply Cutters"
+    bl_description = ("Make every cutter's hole permanent: the blockout objects keep the shape they are cut to, "
+                      "and the cutters are removed")
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        n = blockcut.apply(context, context.scene.hammerless.units_per_meter)
+        self.report({"INFO"}, f"{n} cutter{'s' if n != 1 else ''} applied" if n else "There are no cutters")
+        return {"FINISHED"} if n else {"CANCELLED"}
+
+
 class HL_OT_blockout_mark(bpy.types.Operator):
     bl_idname = "hammerless.blockout_mark"
     bl_label = "Mark as Blockout"
@@ -1378,7 +1441,7 @@ def _draw_overlay():
             colour = (1.0, 0.1, 0.1, 1.0)
         gpu.state.line_width_set(2.0)
         gpu.state.depth_test_set("NONE")
-        pts = op._edges() if op.stage != "HOVER" else []
+        pts = op._edges() if op.stage != "HOVER" or op.preset is not None else []
         if op.tool != "DRAW":                          # (what the mouse is on: yellow; the change as it will be: green)
             pts = [tuple(q) for q in op.edit_lines]
             colour = (1.0, 0.85, 0.2, 1.0) if op.stage == "HOVER" else (0.3, 1.0, 0.45, 1.0)
@@ -1475,22 +1538,26 @@ class HL_PT_blockout(bpy.types.Panel):
         layout = self.layout
         s = context.scene.hl_blockout
         grid = layout.grid_flow(row_major=True, columns=2, even_columns=True, even_rows=True, align=True)
-        for i, (key, name, _text) in enumerate(bs.SHAPES):
-            op = grid.operator("hammerless.draw_brush", text=f"{(i + 1) % 10}  {name}")
+        for i, key in enumerate(bs.DRAWN):
+            op = grid.operator("hammerless.draw_brush", text=f"{i + 1}  {bs.NAMES[key]}")
             op.shape, op.mode = key, "ADD"
-        row = layout.row(align=True)
-        op = row.operator("hammerless.draw_brush", text="Draw Cutters", icon="MOD_BOOLEAN")
-        op.shape, op.mode = "BLOCK", "CARVE"
+        layout.label(text="Cutters (tap Ctrl in the tool)", icon="MOD_BOOLEAN")
+        grid = layout.grid_flow(row_major=True, columns=2, even_columns=True, even_rows=True, align=True)
+        for i, key in enumerate(bs.CUTTERS):
+            op = grid.operator("hammerless.draw_brush", text=f"{i + 1}  {bs.NAMES[key]}")
+            op.shape, op.mode = key, "CARVE"
+        layout.operator("hammerless.blockout_apply", icon="CHECKMARK")
         col = layout.column(align=True)
         col.scale_y = 0.8
         col.label(text="Click, move, click; then the height, click", icon="INFO")
         col.label(text="Click, click: a line at any angle")
         col.label(text="Then its width, then its height")
         col.label(text="Arch on a wall: its top edge, down, through")
-        col.label(text="1-9 shape, F flip, Esc done")
+        col.label(text="1-7 shape, F flip, Esc done")
         col.label(text="Ctrl+right click: delete a brush")
         col.label(text="Shift+right click: hide it, Alt+: show all")
-        col.label(text="M move (1 corner, 2 edge, 3 side), C cut")
+        col.label(text="M move (1 corner, 2 edge, 3 side, 4 brush)")
+        col.label(text="C cut")
         col.label(text="H hollow, B bevel, D duplicate, E extrude")
         col.label(text="Alt+click a face: draw on its grid")
         col.label(text="Alt+right click: back to normal")
@@ -1559,7 +1626,7 @@ class HL_PT_blockout_player(bpy.types.Panel):
         self.layout.label(text="Defaults: Left 4 Dead 2's survivor", icon="INFO")
 
 
-CLASSES = (HL_BlockoutSettings, HL_OT_draw_brush, HL_OT_blockout_player, HL_OT_blockout_mark, HL_PT_blockout, HL_PT_blockout_sizes,
+CLASSES = (HL_BlockoutSettings, HL_OT_draw_brush, HL_OT_blockout_player, HL_OT_blockout_mark, HL_OT_blockout_apply, HL_PT_blockout, HL_PT_blockout_sizes,
            HL_PT_blockout_player)
 
 

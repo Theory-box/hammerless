@@ -55,7 +55,7 @@ def read(obj, upm: float, recs=None):
 
 
 def cutters(context, upm: float) -> list:
-    """[(its box, [a plane set per convex brush of it])] of every cutter in the view layer."""
+    """[(the cutter, its box, [a plane set per convex brush of it])] of every cutter in the view layer."""
     from .brushtools import CUTTER_TAG, read_brushes
     out = []
     for obj in context.view_layer.objects:
@@ -64,7 +64,7 @@ def cutters(context, upm: float) -> list:
         parts, _recs = read_brushes(obj, upm)
         sets = [[(n, d, CUTTER_TAG) for n, d, _t in sides] for sides, convex, _raw in parts if convex]
         if sets:
-            out.append((box(obj), sets))
+            out.append((obj, box(obj), sets))
     return out
 
 
@@ -97,7 +97,7 @@ def recut_object(obj, upm: float, every) -> bool:
     False when there was nothing to do (no cutter reaches it, and none did)."""
     from .brushtools import CUTTER_TAG, _Side, read_brushes, write_brushes
     src = source(obj)
-    mine = [sets for b, sets in every if _reach(box(obj, src), b)]
+    mine = [sets for _c, b, sets in every if _reach(box(obj, src), b)]
     if not mine and src is None:
         return False
     if obj.data.users > 1:                             # (linked duplicates: only this one is cut)
@@ -133,3 +133,30 @@ def recut(context, upm: float, boxes=None, objs=None) -> int:
     if n:
         blockgrid.touch()
     return n
+
+
+def apply(context, upm: float, only=None) -> int:
+    """Cutters made permanent: what each cuts stays cut for good (it becomes the shape of the objects it reaches)
+    and the cutter is removed. only: these cutters (all of them otherwise). Returns how many were applied."""
+    from .brushtools import write_brushes
+    context.view_layer.update()
+    done = [c for c in cutters(context, upm) if only is None or c[0] in only]
+    if not done:
+        return 0
+    for obj in list(context.view_layer.objects):
+        src = source(obj)
+        if src is None or not blockgrid.is_blockout(obj):
+            continue
+        sets = [s for _c, b, group in done if _reach(box(obj, src), b) for s in group]
+        if not sets:
+            continue
+        if src.users > 1:                              # (a copy of the object has the same one: this one's own)
+            src = src.copy()
+            obj[UNCUT] = src
+        parts, recs = read(obj, upm)
+        write_brushes(obj, _cut(parts, sets), recs, upm, mesh=src)
+    for c, _b, _sets in done:
+        bpy.data.objects.remove(c, do_unlink=True)
+    recut(context, upm)
+    blockgrid.touch()
+    return len(done)

@@ -148,6 +148,12 @@ class Polygon(unittest.TestCase):
         star = [(0, 30), (18, -24), (-29, 9), (29, 9), (-18, -24)]
         self.assertFalse(ok(star))                                             # (every turn the same way, still not convex)
 
+    def test_arch_hole_is_one_convex_brush(self):
+        pieces = bs.build("ARCHHOLE", 64, 16, 32, bs.Sizes(arch_segments=8))
+        self.assertEqual(len(pieces), 1)
+        self.assertTrue(bs.can_close(pieces[0].poly))
+        self.assertAlmostEqual(max(q[1] for q in pieces[0].poly), 32)
+
     def test_close_and_tidy(self):
         self.assertFalse(bs.can_close([(0, 0), (8, 0), (16, 0)]))
         self.assertTrue(bs.can_close([(0, 0), (8, 0), (16, 0), (16, 8)]))

@@ -215,6 +215,35 @@ steps += tap() + [lambda: check(cutter().visible_get(), "in cutter mode it shows
                   lambda: ev("LEFT_CTRL", "RELEASE", *spot(64, 200, 64)),
                   lambda: check(op().sticky == "CARVE", "Ctrl held for a click is not a tap"), whole]
 
+# ---- 3 in cutter mode: a doorway. It shows on the wall under the mouse; one click puts a door-sized hole through
+DOOR = 56 * 104 * 16
+
+
+def door():
+    c = cutter()
+    check(c is not None, "the doorway is a cutter")
+    if c is None:
+        return
+    pts = corners(c)
+    print("CUT       door x", xs(c), "z", round(min(q.z for q in pts), 1), round(max(q.z for q in pts), 1),
+          "y", round(min(q.y for q in pts), 1), round(max(q.y for q in pts), 1))
+    check(xs(c) == [-28.0, 28.0] and abs(min(q.z for q in pts)) < 0.05 and abs(max(q.z for q in pts) - 104) < 0.05,
+          "a door's size, on the wall's bottom, where the mouse was along it")
+    check(abs(min(q.y for q in pts) - 200) < 0.05 and abs(max(q.y for q in pts) - 216) < 0.05, "through the wall")
+    check(abs(volume(wall()) - (256 * 16 * 160 - DOOR)) < 2.0, f"the wall has the doorway ({volume(wall()):.0f})")
+
+
+def applied():
+    n = blockcut.apply(bpy.context, upm())
+    check(n == 1 and cutter() is None and blockcut.source(wall()) is None, "Apply Cutters: the cutter is gone")
+    check(abs(volume(wall()) - (256 * 16 * 160 - DOOR)) < 2.0, "and the doorway stays for good")
+
+
+steps += key("THREE") + [lambda: check(op().shape == "DOORWAY", f"3 in cutter mode is the doorway ({op().shape})")]
+steps += move(8, 200, 64) + move(0, 200, 64) + [lambda: check(op().preset is not None, "it shows on the wall under the mouse")]
+steps += press(0, 200, 64) + [door, applied]
+steps += tap() + [lambda: check(op().shape == "BLOCK", "back in normal mode a doorway is not a shape: Block")]
+
 
 def finish():
     check(op() is not None, "the tool is still on at the end")
