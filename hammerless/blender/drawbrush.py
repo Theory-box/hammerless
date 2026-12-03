@@ -905,6 +905,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         self.flip = self.turn = False
         self.made = 0
         self.tool = "DRAW"                         # (or one of blockedit's: MOVE, CUT, HOLLOW, BEVEL, DUP, EXTRUDE)
+        self.constraint_axis = None
         self.workspace_complete = False
         self.tool = self.workspace_edit or self.tool
         self.sub = self.workspace_sub if self.workspace_edit else "SIDE" # (what Move moves: a SIDE, an EDGE, a CORNER)
@@ -931,6 +932,8 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         return {"RUNNING_MODAL"}
 
     def _start_over(self):
+        self.constraint_axis = None
+        self.constraint_value = ''
         self.stage = "HOVER"
         self.mode = self.sticky
         self.a0 = self.b0 = self.a1 = self.b1 = None
@@ -1061,6 +1064,26 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             return {"CANCELLED"}
 
     def _modal(self, context, event):
+        # Any chord cancels a pending Ctrl tap, even when handled by an early return.
+        if event.value == 'PRESS' and event.type not in ('LEFT_CTRL','RIGHT_CTRL'):
+            self.tap = None
+        if (self.workspace_edit or self.workspace_draw) and event.value == 'PRESS' and event.type in ('X','Y','Z') and not event.ctrl and not event.alt and not event.oskey:
+            eligible = self.tool in ('MOVE','DUP','EXTRUDE','CUT') or (self.tool=='DRAW' and self.stage=='LINE')
+            if eligible:
+                from .blocktransform import AXES
+                axis=AXES[event.type]
+                in_plane=self.tool=='CUT' or self.tool=='DRAW'
+                normal_only=self.tool=='EXTRUDE' or (self.tool=='MOVE' and self.sub=='SIDE')
+                if self.constraint_axis!=event.type and ((in_plane and abs(axis.dot(self.n))>1e-4) or (normal_only and self.ed and abs(axis.dot(self.ed['n']))<1e-4)):
+                    self.report({'INFO'}, 'That axis cannot produce a valid change on this face')
+                    return {'RUNNING_MODAL'}
+                self.constraint_axis = None if self.constraint_axis==event.type else event.type
+                self.good = None
+                self.constraint_value = ''
+            else:
+                self.report({'INFO'}, 'This tool uses a face-normal distance or thickness, not free-axis movement')
+            self._status(context)
+            return {'RUNNING_MODAL'}
         if (self.workspace_draw or self.workspace_edit) and context.mode != 'OBJECT':
             self._end(context)
             return {'CANCELLED'}
@@ -1069,6 +1092,19 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         if context.area is None:                       # (its view was closed)
             self._end(context)
             return {"CANCELLED"}
+        if self.workspace_edit and self.stage=='EDIT' and event.value=='PRESS' and not event.ctrl and not event.alt:
+            from .blocktransform import DIGITS
+            token=DIGITS.get(event.type) or {'PERIOD':'.','MINUS':'-'}.get(event.type)
+            if self.constraint_axis and (token is not None or event.type=='BACK_SPACE'):
+                self.constraint_value=self.constraint_value[:-1] if event.type=='BACK_SPACE' else self.constraint_value+token
+                self._edit_adjust(context,event,not event.shift);self._status(context)
+                return {'RUNNING_MODAL'}
+            if event.type in ('RET','NUMPAD_ENTER'):
+                self._edit_adjust(context,event,not event.shift)
+                if self.plan is not None:self._edit_apply(context)
+                else:self.report({'INFO'},'No valid change to confirm')
+                return {'RUNNING_MODAL'}
+            if event.type in NUMBER_KEYS: return {'RUNNING_MODAL'}
         if self.workspace_drag and self.stage == 'EDIT' and event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
             self._edit_adjust(context, event, not event.shift)
             if self.plan is not None: self._edit_apply(context)
@@ -1247,10 +1283,21 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                 self.qa, self.qb, self.level_from = got
             elif p is not None:
                 self.qa, self.qb = self._coords(p, snap)
+            if self.constraint_axis:
+                from .blocktransform import AXES
+                axis=AXES[self.constraint_axis]
+                if abs(axis.dot(self.n))>1e-4:
+                    self.report({'INFO'}, 'Choose an axis in the drawing plane')
+                    return {'RUNNING_MODAL'}
+                start=self.u*self.pa+self.v*self.pb+self.n*self.d0
+                end=self.u*self.qa+self.v*self.qb+self.n*self.d0
+                end=start+axis*(end-start).dot(axis)
+                self.qa,self.qb=end.dot(self.u),end.dot(self.v)
             self._along(self.qa, self.qb)
             if click and self.a1 - self.a0 > 1e-6:     # (the second click: the line is set)
                 if self._needs_width():
                     self.stage = "WIDTH"
+                    self.constraint_axis = None
                 else:
                     self._first_height(context)
         elif self.stage == "WIDTH":

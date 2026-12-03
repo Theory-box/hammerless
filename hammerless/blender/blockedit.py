@@ -188,7 +188,7 @@ def plan_bevel(parts, index: int, s1, s2, point, size: float, tag: int):
     return out, [piece]
 
 
-def plan_extrude(parts, face, n, d, amount: float, tag: int):
+def plan_extrude(parts, face, n, d, amount: float, tag: int, offset=None):
     """A new brush on a face (its corners, wound outward), amount out from it: (all pieces, [the new one]), or
     None."""
     from ..core import csg
@@ -196,9 +196,10 @@ def plan_extrude(parts, face, n, d, amount: float, tag: int):
         return None
     n = Vector(n)
     sides = [(tuple(n), d + amount, tag), (tuple(-n), -d, tag)]
+    direction = Vector(offset) if offset is not None else n
     pts = [Vector(p) for p in face]
     for i, a in enumerate(pts):
-        m = (pts[(i + 1) % len(pts)] - a).cross(n)
+        m = (pts[(i + 1) % len(pts)] - a).cross(direction)
         if m.length < 1e-9:
             continue
         m.normalize()
@@ -328,48 +329,63 @@ def hide_brush(obj, upm: float, n, d, point):
     or None when the brush cannot be told apart."""
     parts, recs = brushes(obj, upm)
     found = find_piece(parts, n, d, point)
-    if len(parts) <= 1:
-        obj[HIDDEN] = ""
-        obj.hide_set(True)
-        blockgrid.touch()
-        return obj
-    if found is None:
-        return None
-    new = obj.copy()
-    new.data = obj.data.copy()
-    new.name = obj.name + ".hidden"
-    for c in (obj.users_collection or [bpy.context.collection]):
-        c.objects.link(new)
-    write(new, [parts[found[0]][2]], recs, upm)
-    write(obj, [raw for i, (_s, _c, raw) in enumerate(parts) if i != found[0]], recs, upm)
-    new[HIDDEN] = obj.name
-    bpy.context.view_layer.update()
-    new.hide_set(True)
+    if found is None and len(parts)>1: return None
+    return hide_parts(obj,[found[0] if found else 0],upm)
+
+
+def hide_parts(obj, indices, upm):
+    """Hide solid pieces without losing their ownership or export geometry."""
+    from . import blockcut
+    if blockcut.protected(obj): raise ValueError('Apply Cutters before hiding edited cut geometry')
+    parts,recs=blockcut.read(obj,upm)
+    hidden=[raw for i,(_s,_c,raw) in enumerate(parts) if i in indices]
+    left=[raw for i,(_s,_c,raw) in enumerate(parts) if i not in indices]
+    if not hidden: return None
+    if not left:
+        obj[HIDDEN]='';obj.hide_set(True);blockgrid.touch();return obj
+    new=obj.copy();new.data=obj.data.copy();new.name=obj.name+'.hidden'
+    for collection in obj.users_collection or [bpy.context.collection]: collection.objects.link(new)
+    new['hl_hidden_owner']=obj
+    try:
+        write(new,hidden,recs,upm)
+        write(obj,left,recs,upm)
+    except Exception:
+        mesh=new.data;bpy.data.objects.remove(new,do_unlink=True)
+        if mesh.users==0:bpy.data.meshes.remove(mesh)
+        raise
+    world=new.matrix_world.copy();new.parent=obj;new.matrix_world=world
+    new[HIDDEN]=obj.name
+    new.hide_set(True);blockgrid.touch()
     return new
 
 
-def show_all(context, upm: float) -> int:
+def show_all(context, upm: float, only=None) -> int:
     """Every hidden brush shown again, back in the object it came from when that is still there. Returns how
     many."""
     from . import blockcut
     n = 0
     for obj in list(context.view_layer.objects):
+        if only is not None and obj not in only: continue
         if obj.type != "MESH" or obj.get(HIDDEN) is None:
             continue
-        home = bpy.data.objects.get(obj[HIDDEN]) if obj[HIDDEN] else None
+        home = obj.get('hl_hidden_owner') if 'hl_hidden_owner' in obj else (bpy.data.objects.get(obj[HIDDEN]) if obj[HIDDEN] else None)
         if blockcut.protected(obj) or (home is not None and blockcut.protected(home)):
             continue  # Keep the hidden/source relationship intact until edits are applied.
-        obj.hide_set(False)
-        del obj[HIDDEN]
-        n += 1
-        if home is None or home is obj or not blockgrid.is_blockout(home) or home.name not in context.view_layer.objects:
+        if home is None or home is obj or not (blockgrid.is_blockout(home) or blockgrid.is_cutter(home)) or home.name not in context.view_layer.objects:
+            obj.hide_set(False)
+            del obj[HIDDEN]
+            n += 1
             continue
         context.view_layer.update()
         blockgrid.touch()
         mine, recs = blockcut.read(home, upm)
         theirs, recs = blockcut.read(obj, upm, recs)
         write(home, [raw for _s, _c, raw in mine + theirs], recs, upm)
+        n += 1
+        mesh,src=obj.data,blockcut.source(obj)
         bpy.data.objects.remove(obj, do_unlink=True)
+        if mesh.users==0:bpy.data.meshes.remove(mesh)
+        if src is not None and src != mesh and src.users==0:bpy.data.meshes.remove(src)
     blockgrid.touch()
     return n
 
@@ -674,6 +690,22 @@ class EditTools:
             self.d0 = g.dot(self.n)
             self.pa, self.pb = g.dot(self.u), g.dot(self.v)
 
+    def _axis_delta(self, context, event, snap):
+        from .blocktransform import AXES
+        from .drawbrush import _snap
+        axis=AXES[self.constraint_axis]
+        if getattr(self,'constraint_value',''):
+            try: value=float(self.constraint_value)
+            except ValueError: return None
+            if not math.isfinite(value) or abs(value)>1e6:return None
+            return axis*value
+        origin,ray=self._ray(context,event)
+        anchor=self.ed['loc']
+        w=origin-anchor; dot=ray.dot(axis); den=1-dot*dot
+        if abs(den)<.003: return None
+        amount=(axis.dot(w)-dot*ray.dot(w))/den*self.upm
+        return axis*_snap(amount,self.grid,snap)
+
     def _out(self, context, event, snap: bool) -> None:
         """self.amount: how far out along the side's normal the mouse is (in when negative), on the grid."""
         from .drawbrush import MAX_HEIGHT, _snap
@@ -696,6 +728,11 @@ class EditTools:
         """Where the mouse is on the face's grid, from where the change started: (the way there (game units,
         world), da, db). relative: the distance is on the grid, not the place."""
         from .drawbrush import _snap
+        if getattr(self,'constraint_axis',None):
+            delta=self._axis_delta(context,event,snap)
+            if delta is None: return Vector((0,0,0)),0,0
+            if self.tool=='CUT' and abs(delta.dot(self.n))>1e-4: return Vector((0,0,0)),0,0
+            return delta,delta.dot(self.u),delta.dot(self.v)
         p = self._to_plane(context, event)
         got = self._foot_from(context, event, snap) if event.ctrl and self.tool != "DUP" else None
         qa, qb = self.pa, self.pb
@@ -722,7 +759,10 @@ class EditTools:
         at = view3d_utils.region_2d_to_location_3d(self.region, self.rv3d, self._mouse(event), ed["loc"])
         far = (at - ed["loc"]).length * upm
         if tool == "MOVE" and self.sub == "SIDE":
-            self._out(context, event, snap)
+            if getattr(self,'constraint_axis',None):
+                delta=self._axis_delta(context,event,snap)
+                self.amount=delta.dot(ed['n']) if delta is not None else 0
+            else: self._out(context, event, snap)
             if abs(self.amount) > 1e-6:
                 self.plan = plan_move(parts, ed["n"], ed["d"], self.amount)
             self.edit_text = f"{self.amount:+g}" + ("" if self.plan is not None or abs(self.amount) < 1e-6
@@ -750,9 +790,13 @@ class EditTools:
                                                     "" if self.plan is not None or way.length < 1e-6
                                                     else "  (the brush would not be convex)")
         elif tool == "EXTRUDE":
-            self._out(context, event, snap)
+            offset=None
+            if getattr(self,'constraint_axis',None):
+                offset=self._axis_delta(context,event,snap)
+                self.amount=offset.dot(ed['n']) if offset is not None else 0
+            else: self._out(context, event, snap)
             i, side, face = ed["found"]
-            self.plan = plan_extrude(parts, face, ed["n"], ed["d"], self.amount, CUTTER_TAG + 1)
+            self.plan = plan_extrude(parts, face, ed["n"], ed["d"], self.amount, CUTTER_TAG + 1, offset)
             self.edit_text = f"{self.amount:g}" if self.amount > 0 else "pull it outwards"
         elif tool == "CUT":
             self.u, self.v, self.ou, self.ov = self.base[0].copy(), self.base[1].copy(), self.base[2], self.base[3]

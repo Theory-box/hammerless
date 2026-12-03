@@ -11,10 +11,18 @@ from . import blockgrid, blockcut
 
 active = None
 menu_draws = 0
+overlay_error = None
+
+def capture_overlay(fn):
+    def guarded():
+        global overlay_error
+        try: fn()
+        except Exception as ex: overlay_error=repr(ex)
+    return guarded
 BINDINGS = {('D', False): 'DRAW', ('D', True): 'DUPLICATE', ('G', False): 'MOVE',
             ('R', False): 'ROTATE', ('S', False): 'SCALE', ('ESC', False): 'EXIT',
             ('TAB', False): 'EDIT', ('E', False): 'EXTRUDE', ('B', False): 'BEVEL',
-            ('C', False): 'CUT', ('H', False): 'HOLLOW', ('X', False): 'DELETE'}
+            ('C', False): 'CUT', ('H', False): 'HIDE', ('H', True): 'ISOLATE', ('O', True): 'HOLLOW', ('X', False): 'DELETE'}
 
 
 def in_scope(obj, owner, subtract=False):
@@ -36,12 +44,24 @@ def append_shape(target, addition, upm):
     bpy.context.view_layer.objects.active = target
 
 
+def owned_dependents(context,obj):
+    found=[];queue=[obj]
+    while queue:
+        owner=queue.pop()
+        for child in context.view_layer.objects:
+            owned=child.get('hl_hidden_owner')==owner or (blockgrid.is_cutter(child)
+                and child.get(blockcut.SCOPE)=='LOCAL' and child.get(blockcut.OWNER)==owner)
+            if child != obj and child not in found and owned:
+                found.append(child);queue.append(child)
+    return found
+
+
 def duplicate_objects(context, objects):
     """Copy an ownership group without sharing its editable source meshes."""
     selected = list(objects)
     originals = list(selected)
     for obj in selected:
-        for cutter in blockcut.local_cutters(context, obj):
+        for cutter in owned_dependents(context, obj):
             if cutter not in originals: originals.append(cutter)
     copies = {}
     for obj in originals:
@@ -49,10 +69,13 @@ def duplicate_objects(context, objects):
         src = blockcut.source(obj)
         if src is not None: new[blockcut.UNCUT] = src.copy()
         for collection in obj.users_collection or [context.collection]: collection.objects.link(new)
+        new.hide_set(obj.hide_get())
         copies[obj] = new
     for obj, new in copies.items():
         if obj.parent in copies:
             new.parent = copies[obj.parent]
+        if obj.get('hl_hidden_owner') in copies:
+            new['hl_hidden_owner']=copies[obj.get('hl_hidden_owner')]
         if obj.get(blockcut.OWNER) in copies:
             new[blockcut.OWNER] = copies[obj.get(blockcut.OWNER)]
     for obj in context.selected_objects: obj.select_set(False)
@@ -82,13 +105,15 @@ class HL_MT_shape_context(bpy.types.Menu):
                    ('Leave Edit Mode' if active and active.owner() else 'Edit Selected — Tab', 'EDIT'),
                    ('Move — G', 'MOVE'), ('Duplicate — Shift+D', 'DUPLICATE')]
         if active and active.owner():
-            actions += [('Extrude — E', 'EXTRUDE'), ('Bevel — B', 'BEVEL'), ('Cut — C', 'CUT'), ('Hollow — H', 'HOLLOW')]
+            actions += [('Extrude — E', 'EXTRUDE'), ('Bevel — B', 'BEVEL'), ('Cut — C', 'CUT'), ('Hollow - Shift+O', 'HOLLOW')]
         else: actions += [('Rotate — R', 'ROTATE'), ('Scale — S', 'SCALE')]
+        actions += [('Hide - H','HIDE'),('Reveal - Alt+H','REVEAL'),('Isolate - Shift+H','ISOLATE')]
         actions += [('Delete Whole Brush - X' if active and active.owner() else 'Delete Selected - X', 'DELETE'), ('Leave Workspace', 'LEAVE')]
         for title, action in actions:
             self.layout.operator('hammerless.shape_action', text=title).action = action
 
 
+@capture_overlay
 def draw_badge():
     if active is None or bpy.context.area != active.area: return
     from . import drawbrush
@@ -98,6 +123,7 @@ def draw_badge():
     scope = 'EDIT · ' + name if owner else 'SHAPE'
     mode = 'SUBTRACT' if active.subtract else 'ADD'
     tool = 'PREVIEW '+active.transform.label if active.transform else op.tool if op else 'SELECT'
+    if op and getattr(op,'constraint_axis',None): tool += ' ['+op.constraint_axis+'] '+getattr(op,'constraint_value','')
     if op and op.tool == 'DRAW': tool += ' · ' + op.shape
     text = f'{scope}  |  {mode}  |  {tool}'
     if owner and not op and not active.transform: text += ' · ' + {'CORNER':'VERTEX','SIDE':'FACE'}.get(active.component,active.component)
@@ -118,8 +144,28 @@ def draw_badge():
     blf.color(0,1,.75 if active.subtract else .95,.3 if active.subtract else 1,1)
     blf.draw(0,text)
 
+    hint = 'D Draw | G Move | R Rotate | S Scale | Shift+D Duplicate | Tab Edit | Ctrl Add/Sub | H Hide | Shift+H Isolate | Alt+H Reveal'
+    if owner: hint='1 Vertex  2 Edge  3 Face  4 Brush | G Move | E Extrude | B Bevel | Shift+O Hollow | D Draw | Ctrl Add/Sub | H Hide | Shift+H Isolate | Alt+H Reveal'
+    if op:
+        hint='X/Y/Z Axis | Type distance | Ctrl Snap | Shift Free | Enter/Click Confirm | Esc Cancel'
+        if op.tool in ('BEVEL','HOLLOW'):hint='Move mouse: thickness | Shift: off grid | Click: confirm | Esc: cancel'
+        if op.tool=='DRAW':
+            hint='  '.join(str(i+1)+' '+drawbrush.bs.NAMES[key] for i,key in enumerate(op._shapes()))+' | Ctrl Add/Sub | Shift Free | Esc Back'
+    elif active.transform: hint='X/Y/Z Axis | Type a value | Ctrl Snap | Shift Free | Enter Confirm | Esc Cancel'
+    blf.size(0,11*scale)
+    while blf.dimensions(0,hint)[0]>limit and len(hint)>12: hint=hint[:-4]+'...'
+    hw,hh=blf.dimensions(0,hint); hy=y+height+20*scale
+    gpu.state.blend_set('ALPHA')
+    try:
+        shader.bind();shader.uniform_float('color',(.035,.035,.035,.88))
+        batch_for_shader(shader,'TRI_FAN',{'pos':[(x-8*scale,hy-5*scale),(x+hw+8*scale,hy-5*scale),
+            (x+hw+8*scale,hy+hh+6*scale),(x-8*scale,hy+hh+6*scale)]}).draw(shader)
+    finally: gpu.state.blend_set('NONE')
+    blf.position(0,x,hy,0);blf.color(0,.9,.9,.9,1);blf.draw(0,hint)
 
 
+
+@capture_overlay
 def draw_scope():
     if active is None or bpy.context.area != active.area: return
     try:
@@ -129,13 +175,41 @@ def draw_scope():
         if active.dim_batch is not None:
             shader.uniform_float('color', (0, 0, 0, .45))
             active.dim_batch.draw(shader)
+        if active.owner():
+            if active.component=='CORNER' and active.edit_points:
+                gpu.state.point_size_set(5)
+                shader.uniform_float('color',(.08,.08,.08,1))
+                batch_for_shader(shader,'POINTS',{'pos':active.edit_points}).draw(shader)
+            elif active.component=='EDGE' and active.edit_edges:
+                gpu.state.line_width_set(1.5)
+                shader.uniform_float('color',(.025,.025,.025,1))
+                batch_for_shader(shader,'LINES',{'pos':active.edit_edges}).draw(shader)
+        points=active.hover_points or (active.selected_component if active.selected_hit and active.component=='CORNER' else [])
+        if active.owner() and active.component=='CORNER' and points:
+            gpu.state.point_size_set(8)
+            shader.uniform_float('color',(1,.55,.1,1))
+            batch_for_shader(shader,'POINTS',{'pos':points}).draw(shader)
+        fill=active.hover_fill or active.selected_fill
+        if fill and not active.child and not active.transform:
+            shader.uniform_float('color',(1,.55,.12,.28))
+            batch_for_shader(shader,'TRIS',{'pos':fill}).draw(shader)
         lines = active.transform.lines if active.transform else active.hover_lines or active.selected_lines
         if lines:
             gpu.state.depth_test_set('NONE'); gpu.state.line_width_set(2)
             shader.uniform_float('color', (.3,1,.45,1) if active.transform else (1,.75,.15,1))
             batch_for_shader(shader, 'LINES', {'pos': lines}).draw(shader)
+        from . import drawbrush
+        from .blocktransform import AXES
+        child=drawbrush._draw['op']
+        axis=active.transform.axis if active.transform else getattr(child,'constraint_axis',None)
+        anchor=active.transform.pivot if active.transform else child.ed['loc'] if child and child.ed else None
+        if axis and anchor is not None:
+            direction=AXES[axis]*1000/bpy.context.scene.hammerless.units_per_meter
+            gpu.state.depth_test_set('NONE')
+            shader.uniform_float('color',{'X':(1,.2,.2,.85),'Y':(.2,1,.2,.85),'Z':(.25,.5,1,.85)}[axis])
+            batch_for_shader(shader,'LINES',{'pos':[tuple(anchor-direction),tuple(anchor+direction)]}).draw(shader)
     finally:
-        gpu.state.line_width_set(1); gpu.state.depth_test_set('NONE')
+        gpu.state.point_size_set(1); gpu.state.line_width_set(1); gpu.state.depth_test_set('NONE')
         gpu.state.depth_mask_set(True); gpu.state.blend_set('NONE')
 
 
@@ -159,13 +233,19 @@ class HL_OT_shape_workspace(bpy.types.Operator):
     def visibility(self, context):
         for obj in context.view_layer.objects:
             if blockgrid.is_cutter(obj):
-                visible = self.accepts(obj)
+                visible = self.accepts(obj) and obj.get('hl_hidden_brush') is None
                 if obj.hide_get() == visible: obj.hide_set(not visible)
 
     def rebuild_dim(self, context):
         self.dim_batch = None
+        self.edit_points=[]; self.edit_edges=[];self.hover_points=[]
         owner = self.owner()
         if not owner: return
+        for obj in context.view_layer.objects:
+            if self.accepts(obj) and obj.visible_get():
+                matrix=obj.matrix_world
+                self.edit_points.extend(tuple(matrix @ v.co) for v in obj.data.vertices)
+                self.edit_edges.extend(tuple(matrix @ obj.data.vertices[i].co) for e in obj.data.edges for i in e.vertices)
         points = []
         for obj in context.view_layer.objects:
             if not blockgrid.is_blockout(obj) or blockgrid.is_cutter(obj) or obj == owner or not obj.visible_get(): continue
@@ -175,7 +255,8 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             self.dim_batch = batch_for_shader(gpu.shader.from_builtin('UNIFORM_COLOR'), 'TRIS', {'pos':points})
 
     def invoke(self, context, event):
-        global active
+        global active, overlay_error
+        overlay_error=None
         from . import drawbrush
         if active is not None or drawbrush._draw['op'] is not None:
             self.report({'WARNING'}, 'Leave the current blockout tool first'); return {'CANCELLED'}
@@ -186,9 +267,10 @@ class HL_OT_shape_workspace(bpy.types.Operator):
         for key in self.gizmo_before: setattr(self.space,key,False)
         self.area = context.area; self.pending = None; self.child = False
         self.transform = None; self.drag_start = None
-        self.owner_name = ''; self.subtract = False; self.component = 'SIDE'
+        self.owner_name = ''; self.subtract = False; self.component = 'CORNER'
         self.ctrl_down = None; self.hover_lines = []; self.dim_batch = None
         self.selected_hit = None; self.selected_mouse = None; self.selected_lines = []; self.selected_face = -1; self.selected_component = None
+        self.edit_points=[]; self.edit_edges=[]; self.hover_fill=[]; self.selected_fill=[];self.hover_points=[]
         self.visibility_before = {o.name: o.hide_get() for o in context.view_layer.objects if blockgrid.is_cutter(o)}
         self.timer = context.window_manager.event_timer_add(.1, window=context.window)
         self.badge = bpy.types.SpaceView3D.draw_handler_add(draw_badge, (), 'WINDOW', 'POST_PIXEL')
@@ -218,7 +300,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
         context.window_manager.event_timer_remove(self.timer)
         for handle in (self.badge, self.overlay): bpy.types.SpaceView3D.draw_handler_remove(handle, 'WINDOW')
         for obj in context.view_layer.objects:
-            if blockgrid.is_cutter(obj): obj.hide_set(self.visibility_before.get(obj.name, True))
+            if blockgrid.is_cutter(obj): obj.hide_set(True if obj.get('hl_hidden_brush') is not None else self.visibility_before.get(obj.name, True))
         self.area.header_text_set(None); context.workspace.status_text_set(None); self.area.tag_redraw()
         return {'CANCELLED'}
 
@@ -232,6 +314,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
                 self.report({'INFO'}, 'Select a shape or cutter first'); return
             self.owner_name = obj.name; self.subtract = blockgrid.is_cutter(obj)
         self.hover_lines = []; self.selected_lines = []; self.selected_hit = None
+        self.hover_fill=[]; self.selected_fill=[]
         self.visibility(context); self.rebuild_dim(context); self.status()
 
     def begin_transform(self, context, event, kind, duplicate=False):
@@ -305,6 +388,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             if drawbrush._draw['op'] is not None:
                 return {'PASS_THROUGH'} if event.type in drawbrush.NAVIGATION or context.region is None or context.region.type != 'WINDOW' else {'RUNNING_MODAL'}
             self.child = False; self.selected_lines = []; self.selected_hit = None
+            self.hover_fill=[]; self.selected_fill=[]
             self.visibility(context); self.rebuild_dim(context); self.status()
             return {'RUNNING_MODAL'}
         if context.area != self.area or context.region is None or context.region.type != 'WINDOW': return {'PASS_THROUGH'}
@@ -314,14 +398,17 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             return self.transform_event(context,event)
         if self.owner_name and self.owner() is None:
             self.owner_name = ''; self.subtract = False; self.dim_batch = None; self.status()
+        if event.value == 'PRESS' and event.type not in ('LEFT_CTRL','RIGHT_CTRL'): self.ctrl_down=None
         if event.type == 'Z' and (event.ctrl or event.oskey):
             if event.value == 'PRESS':
                 try: (bpy.ops.ed.redo if event.shift else bpy.ops.ed.undo)()
                 except RuntimeError as ex: self.report({'INFO'}, str(ex))
                 self.selected_hit = None; self.selected_lines = []; self.hover_lines = []
+                self.hover_fill=[];self.selected_fill=[]
                 self.visibility(context); self.rebuild_dim(context); self.status()
             return {'RUNNING_MODAL'}
         action, self.pending = self.pending, None
+        if event.type=='H' and event.alt and not event.ctrl and not event.shift and not event.oskey and event.value=='PRESS': action='REVEAL'
         drag = False
         if event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
             self.drag_start = None
@@ -338,13 +425,14 @@ class HL_OT_shape_workspace(bpy.types.Operator):
                 when, x, y = self.ctrl_down; self.ctrl_down = None
                 if time.monotonic()-when < .5 and abs(x-event.mouse_x)+abs(y-event.mouse_y) < 12: action = 'TOGGLE'
         elif event.value == 'PRESS' and event.type not in ('MOUSEMOVE','TIMER'): self.ctrl_down = None
-        if event.value == 'PRESS' and not event.ctrl and not event.alt:
+        if event.value == 'PRESS' and not event.ctrl and not event.alt and not event.oskey:
             action = action or BINDINGS.get((event.type, event.shift))
             if event.type == 'RIGHTMOUSE':
                 bpy.ops.wm.call_menu(name='HL_MT_shape_context'); return {'RUNNING_MODAL'}
             if event.type in ('ONE','TWO','THREE','FOUR') and self.owner():
                 self.component = ('CORNER','EDGE','SIDE','BRUSH')[('ONE','TWO','THREE','FOUR').index(event.type)]
                 self.selected_hit = None; self.selected_lines = []; self.hover_lines = []
+                self.hover_fill=[];self.selected_fill=[]
                 self.status(); return {'RUNNING_MODAL'}
         if action == 'LEAVE': return self.finish(context)
         if action == 'EXIT':
@@ -357,7 +445,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             if not self.owner():
                 for obj in list(context.selected_objects):
                     if not self.accepts(obj): obj.select_set(False)
-            self.visibility(context); self.status(); return {'RUNNING_MODAL'}
+            self.visibility(context); self.rebuild_dim(context); self.status(); return {'RUNNING_MODAL'}
         owner = self.owner()
         if action in ('DRAW','CUTTER'):
             subtract = self.subtract or action == 'CUTTER'
@@ -396,6 +484,39 @@ class HL_OT_shape_workspace(bpy.types.Operator):
                     if not self.accepts(obj): obj.select_set(False)
                 self.begin_transform(context,event,'MOVE' if action=='DUPLICATE' else action,action=='DUPLICATE')
             return {'RUNNING_MODAL'}
+        if action in ('HIDE','REVEAL','ISOLATE'):
+            upm=context.scene.hammerless.units_per_meter
+            if action=='REVEAL':
+                only=None
+                if owner:
+                    only=[o for o in context.view_layer.objects if o==owner or o.get('hl_hidden_owner')==owner
+                        or o.get(blockcut.OWNER)==owner]
+                blockedit.show_all(context,upm,only)
+            elif owner:
+                if self.selected_hit is None:
+                    self.report({'INFO'},'Select a brush first');return {'RUNNING_MODAL'}
+                name,loc,normal=self.selected_hit;target=bpy.data.objects.get(name)
+                if target is None: return {'RUNNING_MODAL'}
+                parts,_records=blockcut.read(target,upm)
+                found=blockedit.find_piece(parts,Vector(normal),Vector(loc).dot(Vector(normal))*upm,Vector(loc)*upm)
+                if found is None:
+                    self.report({'INFO'},'Pick a source face, or switch to its cutter');return {'RUNNING_MODAL'}
+                indices=[found[0]] if action=='HIDE' else [i for i in range(len(parts)) if i!=found[0]]
+                if action=='ISOLATE':
+                    for other in context.view_layer.objects:
+                        if other!=target and self.accepts(other):
+                            other[blockedit.HIDDEN]='';other.hide_set(True)
+                blockedit.hide_parts(target,indices,upm)
+            else:
+                selected=set(context.selected_objects)
+                for obj in context.view_layer.objects:
+                    if not self.accepts(obj):continue
+                    if (obj in selected) == (action=='HIDE'):
+                        obj[blockedit.HIDDEN]='';obj.hide_set(True)
+            self.selected_hit=None;self.hover_lines=[];self.selected_lines=[];self.hover_fill=[];self.selected_fill=[]
+            blockgrid.touch();self.visibility(context);self.rebuild_dim(context);self.status()
+            bpy.ops.ed.undo_push(message='Hide/Reveal Brushes')
+            return {'RUNNING_MODAL'}
         if action == 'DELETE':
             if owner:
                 if self.selected_hit is None:
@@ -413,17 +534,18 @@ class HL_OT_shape_workspace(bpy.types.Operator):
                 remain = [raw for i, (_s,_c,raw) in enumerate(parts) if i != found[0]]
                 if remain: blockedit.write(target, remain, recs, upm)
                 else:
-                    for cutter in blockcut.local_cutters(context,target): bpy.data.objects.remove(cutter,do_unlink=True)
+                    for cutter in owned_dependents(context,target): bpy.data.objects.remove(cutter,do_unlink=True)
                     bpy.data.objects.remove(target,do_unlink=True)
                     if name == self.owner_name: self.owner_name = ''; self.subtract = False
                     blockcut.sync(context)
                 self.selected_hit = None; self.selected_lines = []; self.hover_lines = []
+                self.hover_fill=[];self.selected_fill=[]
                 self.rebuild_dim(context); self.status()
                 bpy.ops.ed.undo_push(message='Delete Brush')
             else:
                 objects = [o for o in context.selected_objects if self.accepts(o)]
                 for obj in list(objects):
-                    for cutter in blockcut.local_cutters(context,obj):
+                    for cutter in owned_dependents(context,obj):
                         if cutter not in objects: objects.append(cutter)
                 for obj in objects: bpy.data.objects.remove(obj, do_unlink=True)
                 blockcut.sync(context); bpy.ops.ed.undo_push(message='Delete Shapes')
@@ -434,10 +556,14 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             direction = view3d_utils.region_2d_to_vector_3d(context.region, context.region_data, xy)
             hit, _loc, _n, _face, obj, _matrix = blockgrid.cast(context, context.evaluated_depsgraph_get(), origin, direction,
                 'CUTTER' if self.subtract else 'SOLID', self.accepts)
-            self.hover_lines = []
+            self.hover_lines = []; self.hover_fill=[];self.hover_points=[]
             component_points = None
             if hit:
                 matrix = obj.matrix_world
+                if not owner or self.component=='SIDE':
+                    obj.data.calc_loop_triangles()
+                    self.hover_fill=[tuple(matrix @ obj.data.vertices[i].co) for tri in obj.data.loop_triangles
+                        if not owner or tri.polygon_index==_face for i in tri.vertices]
                 if owner and 0 <= _face < len(obj.data.polygons):
                     verts = [matrix @ obj.data.vertices[i].co for i in obj.data.polygons[_face].vertices]
                     pairs = [(v, verts[(i+1)%len(verts)]) for i,v in enumerate(verts)]
@@ -448,6 +574,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
                         at = min(verts, key=pixel_distance)
                         if pixel_distance(at)>drawbrush.SNAP_PIXELS: hit=False
                         component_points = [tuple(at)]
+                        if hit:self.hover_points=list(component_points)
                         size = .04
                         self.hover_lines = [tuple(at + axis*sign*size) for axis in (Vector((1,0,0)),Vector((0,1,0)),Vector((0,0,1))) for sign in (-1,1)]
                     elif self.component == 'EDGE':
@@ -467,7 +594,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
                     else: self.hover_lines = [tuple(v) for pair in pairs for v in pair]
                 else:
                     self.hover_lines = [tuple(matrix @ obj.data.vertices[i].co) for edge in obj.data.edges for i in edge.vertices]
-            if not hit: self.hover_lines=[]
+            if not hit: self.hover_lines=[];self.hover_fill=[]
             self.area.tag_redraw()
             if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
                 if not owner and not event.shift:
@@ -477,6 +604,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
                 self.selected_face = _face if hit else -1
                 self.selected_mouse = (event.mouse_x,event.mouse_y)
                 self.selected_lines = list(self.hover_lines)
+                self.selected_fill = list(self.hover_fill)
                 self.drag_start = (event.mouse_x,event.mouse_y) if hit and owner else None
                 if hit and not owner:
                     obj.select_set(not obj.select_get() if event.shift else True)

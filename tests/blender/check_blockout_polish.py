@@ -138,7 +138,7 @@ def same_selection():
     check({o.name for o in bpy.context.selected_objects}=={'A'},'component clicks do not change object selection')
 def press_at(x,y,z): return [lambda:ev('LEFTMOUSE','PRESS',*spot(x,y,z))]
 def release_at(x,y,z): return [lambda:ev('LEFTMOUSE','RELEASE',*spot(x,y,z))]
-steps += [setup,grid_ok] + click(64,32,64) + key('TAB') + [same_selection,grid_ok]
+steps += [setup,grid_ok] + click(64,32,64) + key('TAB') + key('THREE') + [same_selection,grid_ok]
 steps += click(64,32,64) + [same_selection] + click(-300,200,0) + [same_selection]
 steps += [lambda:ev('A','PRESS',.5,.5,ctrl=True),lambda:ev('A','RELEASE',.5,.5,ctrl=True),same_selection]
 steps += move(64,32,64) + press_at(64,32,64) + move(64,32,80) + move(64,32,96) + release_at(64,32,96)

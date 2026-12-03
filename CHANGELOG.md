@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Shape Workspace: vertex dots, dark edges, filled hover highlights, edit-grid tint and an in-viewport shortcut strip; brush-axis constraints with typed distances; H/Alt+H/Shift+H hiding and Shift+O Hollow; fixed Ctrl+Z accidentally toggling Add/Subtract. Hidden brush pieces preserve cutter ownership and duplication.
+
 - Shape Workspace polish: stable addon-level surface grid, isolated component selection, direct component dragging, backed mode badge with separate status-bar hints, and custom grid-aware G/R/S transforms with numeric/axis constraints, surface snapping and cancellable previews.
 
 - Experimental Shape Workspace: selection-first G/R/S and Shift+D, continuous D drawing, scoped Tab editing, local/global cutters, component hover cues, outside-object dimming, and a right-click action menu. Available separately from the existing drawing tools.

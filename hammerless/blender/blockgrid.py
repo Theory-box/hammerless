@@ -352,7 +352,9 @@ def draw(upm: float, grid: float) -> None:
         gpu.state.face_culling_set("BACK")
         shader.bind()
         shader.uniform_float("viewProjectionMatrix", rv3d.perspective_matrix)
-        shader.uniform_float("colour", (0.62, 0.86, 1.0, 1.0))
+        from . import blockworkspace
+        editing=blockworkspace.active is not None and blockworkspace.active.owner() is not None
+        shader.uniform_float("colour", (1.0,.65,.3,1.0) if editing else (0.62, 0.86, 1.0, 1.0))
         shader.uniform_float("upm", float(upm))
         shader.uniform_float("grid", float(max(grid, 1)))
         shader.uniform_float("major", major_for(float(grid)))

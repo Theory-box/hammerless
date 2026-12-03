@@ -130,7 +130,7 @@ def A():
 steps += [setup] + click(64,32,64) + key('TAB')
 steps += [lambda:check(ws.active.owner_name=='A','Tab edits selected A'),
           lambda:check(ws.active.dim_batch is not None,'outside geometry dim overlay built')]
-steps += click(64,32,64) + key('G')
+steps += key('THREE') + click(64,32,64) + key('G')
 steps += [lambda:check(op() is not None and op().tool=='MOVE' and op().stage=='EDIT','G begins on selected face')]
 steps += move(64,32,80) + move(64,32,96)
 steps += [lambda:ev('LEFTMOUSE','PRESS',*spot(64,32,96)),lambda:ev('LEFTMOUSE','RELEASE',*spot(64,32,96))]

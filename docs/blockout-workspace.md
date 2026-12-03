@@ -19,7 +19,7 @@ Tab enters or leaves one editing scope. 1/2/3/4 select vertex/edge/face/whole-br
 selection types. Click a component, then G/E/B for move/extrude/bevel. Components can also be
 pressed and dragged directly; release confirms. Edit-scope clicks do not change
 Blender object selection, and viewport input is consumed by the workspace. C cuts,
-H hollows, and Shift+D duplicates a picked brush inside the current object.
+Shift+O hollows, and Shift+D duplicates a picked brush inside the current object.
 Operations return to selection after confirmation. X deletes a whole brush in
 Edit Mode, not an individual vertex/edge. R/S remain whole-object operations.
 
@@ -69,3 +69,25 @@ grid lifetime, custom transform numeric input, preview cancellation, constrained
 parented cutters, duplication and undo/redo. The badge placement was inspected in a
 Blender screenshot. Large-map performance and all possible shortcut customizations
 have not been exhaustively tested.
+
+## Selection cues, constraints and hiding
+
+Edit Mode initially selects vertices as the component type. All visible vertices
+have dots; Edge mode draws dark edges. Hovered vertices/edges turn orange. Face
+and object hover use a filled orange highlight. The editing grid is warm orange;
+Shape Mode uses the blue surface grid. A backed shortcut strip sits above the
+bottom-left mode badge.
+
+X/Y/Z constrain brush movement, duplication and extrusion, as well as object
+transforms. While a brush axis is active, type a distance and press Enter to
+confirm. Face movement uses the axis displacement's normal component; extrusion
+can produce an oblique prism along a world axis. Cut/drawing lines must stay in
+their construction plane. Bevel and Hollow are thickness operations, not free
+axis transforms. An axis that cannot change the selected face is rejected.
+
+H hides, Alt+H reveals, Shift+H isolates. Shift+O activates Hollow. These are the
+new workspace bindings; the legacy standalone tools remain separate. Hiding a
+brush keeps its geometry available for export and preserves local cutter and
+parent ownership. Duplicating/deleting an owner includes its hidden fragments.
+Ctrl shortcuts invalidate the pending Ctrl tap before early-return handlers;
+undo/redo no longer toggles Add/Subtract on Ctrl release.

@@ -38,7 +38,8 @@ _meshes = {}
 
 def owns(cutter, obj):
     """Missing local owners stay inert; they must never become global cutters."""
-    return cutter.get(SCOPE) != 'LOCAL' or cutter.get(OWNER) == obj
+    owner = cutter.get(OWNER)
+    return cutter.get(SCOPE) != 'LOCAL' or (owner is not None and owner in (obj, obj.get('hl_hidden_owner')))
 
 
 def set_owner(cutter, obj):
