@@ -11,18 +11,205 @@ follows; an object no cutter reaches any more is whole again.
     recut(context, upm, objs=[obj])             # these objects (they were changed)
     read(obj, upm)                              # an object's brushes before the cutters (the ones the tools change)
 
-The tools change the uncut shape (blockedit.brushes / write go through here). A cut object changed outside the
-blockout tool (Edit Mode) loses that change at the next recut: the cut mesh is a result, not the source.
+The tools change the uncut shape (blockedit.brushes / write go through here). Direct edits to a generated result
+are preserved and pause recutting. Apply Cutters explicitly commits that visible edited result.
 """
 from __future__ import annotations
 
 import bpy
 import numpy as np
+import hashlib
+from bpy.app.handlers import persistent
 
 from . import blockgrid
 
 UNCUT = "hl_uncut"            # (on a cut blockout object: the mesh of its shape before the cutters)
 SNAP = 1.0 / 1024.0           # (game units: corners are read on multiples of this, see brushtools.read_brushes)
+STAMP = 'hl_cut_result'
+CONFLICT = 'hl_cut_conflict'
+SCOPE = 'hl_cutter_scope'
+OWNER = 'hl_cutter_owner'
+_known = {}
+_busy = False
+last_error = ''
+_dirty = set()
+_meshes = {}
+
+
+def owns(cutter, obj):
+    """Missing local owners stay inert; they must never become global cutters."""
+    return cutter.get(SCOPE) != 'LOCAL' or cutter.get(OWNER) == obj
+
+
+def set_owner(cutter, obj):
+    if blockgrid.is_cutter(obj):
+        raise ValueError('A cutter cannot own another cutter')
+    world = cutter.matrix_world.copy()
+    cutter[SCOPE] = 'LOCAL'
+    cutter[OWNER] = obj
+    cutter.parent = obj
+    cutter.matrix_world = world
+    _dirty.add(cutter.name_full)
+
+
+def local_cutters(context, obj):
+    return [c for c in context.view_layer.objects if blockgrid.is_cutter(c)
+            and c.get(SCOPE) == 'LOCAL' and c.get(OWNER) == obj]
+
+
+def fingerprint(obj):
+    """Local mesh and face appearance, not its transform. Persists with undo/save."""
+    me = obj.data
+    h = hashlib.sha256()
+    for data, field, width, dtype in ((me.vertices, 'co', 3, np.float32),
+            (me.loops, 'vertex_index', 1, np.int32), (me.polygons, 'loop_total', 1, np.int32),
+            (me.polygons, 'material_index', 1, np.int32)):
+        a = np.empty(len(data)*width, dtype=dtype); data.foreach_get(field, a); h.update(a.tobytes())
+    for uv in me.uv_layers:
+        a = np.empty(len(uv.data)*2, np.float32); uv.data.foreach_get('uv', a)
+        h.update(uv.name.encode()); h.update(a.tobytes())
+    painted = me.attributes.get('hl_tex_uv')
+    if painted is not None:
+        a = np.empty(len(painted.data), np.int32); painted.data.foreach_get('value', a); h.update(a.tobytes())
+    h.update(repr([(s.material.name_full if s.material else None, s.link) for s in obj.material_slots]).encode())
+    return h.hexdigest()
+
+
+def protected(obj):
+    """Never overwrite direct edits to the generated result with the saved source."""
+    if source(obj) is None:
+        return False
+    if obj.mode == 'EDIT':
+        return True
+    if not obj.get(CONFLICT) and obj.get(STAMP) != fingerprint(obj):
+        # Old files have no stamp; a material rename can also change it. Adopt only
+        # when regeneration proves the visible result is still exactly the source.
+        from .brushtools import write_brushes
+        upm = bpy.context.scene.hammerless.units_per_meter
+        parts, recs = read(obj, upm)
+        sets = [s for _c, b, group in cutters(bpy.context, upm)
+                if owns(_c, obj) and _reach(box(obj, source(obj)), b) for s in group]
+        temp = obj.copy(); temp.data = obj.data.copy()
+        me = temp.data
+        try:
+            write_brushes(temp, _cut(parts, sets), recs, upm)
+            if fingerprint(temp) == fingerprint(obj):
+                obj[STAMP] = fingerprint(obj)
+                return False
+        finally:
+            bpy.data.objects.remove(temp)
+            if me.users == 0: bpy.data.meshes.remove(me)
+    if obj.get(CONFLICT) or obj.get(STAMP) != fingerprint(obj):
+        obj[CONFLICT] = 'Result edited: Apply Cutters to keep these edits before changing cuts'
+        return True
+    return False
+
+
+def _forget_source(obj):
+    src = source(obj)
+    for key in (UNCUT, STAMP, CONFLICT):
+        if key in obj: del obj[key]
+    if src is not None and src.users == 0:
+        bpy.data.meshes.remove(src)
+
+
+def _snapshot(context, force=True):
+    result = {}
+    _meshes.clear()
+    for o in context.view_layer.objects:
+        if o.type != 'MESH' or not (blockgrid.is_cutter(o) or blockgrid.is_blockout(o) or source(o) is not None): continue
+        name = o.name_full; old = _known.get(name)
+        matrix = tuple(v for row in o.matrix_world for v in row)
+        fresh = force or old is None or name in _dirty
+        result[name] = (matrix, fingerprint(o) if fresh else old[1], blockgrid.is_cutter(o),
+                        box(o) if fresh or old[0] != matrix else old[3],
+                        (o.get(SCOPE), o.get(OWNER).name_full if isinstance(o.get(OWNER), bpy.types.Object) else None))
+        _meshes.setdefault(o.data.as_pointer(), set()).add(name)
+    return result
+
+
+def sync(context, force=True):
+    """Flush ordinary Blender edits, including deletion of the final cutter."""
+    global _busy, _known, last_error
+    if _busy or context.mode != 'OBJECT': return
+    _busy = True
+    try:
+        context.view_layer.update()
+        now = _snapshot(context, force)
+        boxes, targets = [], []
+        for name in set(now) | set(_known):
+            old, new = _known.get(name), now.get(name)
+            if old is not None and new is not None and old[:3] == new[:3] and old[4:] == new[4:]: continue
+            if old is not None and old[2]: boxes.append(old[3])
+            if new is not None and new[2]: boxes.append(new[3])
+            elif new is not None: targets.append(context.view_layer.objects.get(name))
+        if boxes: recut(context, context.scene.hammerless.units_per_meter, boxes=boxes)
+        if targets: recut(context, context.scene.hammerless.units_per_meter, objs=targets)
+        _known = now
+        _known = _snapshot(context, force=False)
+        _dirty.clear()
+        last_error = ''
+    finally:
+        _busy = False
+
+
+def _tick():
+    global last_error
+    if bpy.context.mode != 'OBJECT': return .15
+    try: sync(bpy.context, force=False)
+    except Exception as ex:
+        last_error = str(ex)
+        print('Hammerless cutters:', last_error)
+    return None
+
+
+@persistent
+def changed(scene, depsgraph):
+    if _busy: return
+    # Selection/redraw alone need no work. Deletions may have no surviving object ID.
+    relevant = False
+    for u in depsgraph.updates:
+        item = u.id.original
+        if isinstance(item, bpy.types.Object) and (blockgrid.is_blockout(item) or blockgrid.is_cutter(item) or item.name_full in _known):
+            if u.is_updated_geometry or u.is_updated_transform:
+                _dirty.add(item.name_full); relevant = True
+        elif isinstance(item, bpy.types.Mesh) and item.as_pointer() in _meshes:
+            _dirty.update(_meshes[item.as_pointer()]); relevant = True
+    if any(name not in bpy.data.objects for name in _known): relevant = True
+    if relevant and not bpy.app.timers.is_registered(_tick):
+        bpy.app.timers.register(_tick, first_interval=.05)
+
+
+@persistent
+def reset(*args):
+    global _known, last_error
+    _known = {}; last_error = ''; _dirty.clear(); _meshes.clear()
+    if not bpy.app.timers.is_registered(_tick): bpy.app.timers.register(_tick, first_interval=.05)
+
+
+def register():
+    for handlers, fn in ((bpy.app.handlers.depsgraph_update_post, changed),
+                         (bpy.app.handlers.load_post, reset), (bpy.app.handlers.undo_post, reset),
+                         (bpy.app.handlers.redo_post, reset)):
+        if fn not in handlers: handlers.append(fn)
+    reset()
+
+
+def unregister():
+    for handlers, fn in ((bpy.app.handlers.depsgraph_update_post, changed),
+                         (bpy.app.handlers.load_post, reset), (bpy.app.handlers.undo_post, reset),
+                         (bpy.app.handlers.redo_post, reset)):
+        if fn in handlers: handlers.remove(fn)
+    if bpy.app.timers.is_registered(_tick): bpy.app.timers.unregister(_tick)
+    _known.clear()
+
+
+def prepare_export(context):
+    sync(context)
+    problems = [o.name for o in context.view_layer.objects if source(o) is not None and protected(o)]
+    if problems:
+        raise ValueError('Apply Cutters before building edited cut results: ' + ', '.join(problems))
+    if last_error: raise ValueError(last_error)
 
 
 def source(obj):
@@ -93,36 +280,54 @@ def _cut(parts, sets) -> list:
                 if csg.intersect(piece.sides, cutter) is None:
                     left.append(piece)
                 else:
-                    left += [q for q in csg.subtract(piece.sides, cutter) if q is not None and within(q)]
+                    result = [q for q in csg.subtract(piece.sides, cutter) if q is not None]
+                    # Native CSG can emit spurious unbounded slivers for jagged
+                    # cutters. Retain the existing bounds filter; rejecting the
+                    # entire operation also rejects valid, volume-tested cuts.
+                    left += [q for q in result if within(q)]
             now = left
         out += [p for p in now if p is not None]
     return out
 
 
-def recut_object(obj, upm: float, every) -> bool:
-    """One blockout object's mesh made again from its uncut shape and the cutters reaching it (every: cutters()).
-    False when there was nothing to do (no cutter reaches it, and none did)."""
-    from .brushtools import CUTTER_TAG, _Side, read_brushes, write_brushes
+def _plan(obj, upm, every):
+    from .brushtools import CUTTER_TAG, _Side, read_brushes
     src = source(obj)
-    mine = [sets for _c, b, sets in every if _reach(box(obj, src), b)]
+    mine = [sets for _c, b, sets in every if owns(_c, obj) and _reach(box(obj, src), b)]
     if not mine and src is None:
-        return False
+        return None
+    try: obj.matrix_world.inverted()
+    except ValueError:
+        raise ValueError('Cannot cut zero-scale object: ' + obj.name)
+    if src is not None and protected(obj): return None
+    recs = {CUTTER_TAG: _Side(obj.active_material, None, False)}
+    parts, recs = read_brushes(obj, upm, 0, recs, mesh=src, snap=SNAP)
+    result = _cut(parts, [s for sets in mine for s in sets]) if mine else [raw for _s, _c, raw in parts]
+    return obj, result, recs, bool(mine)
+
+
+def _commit(plan, upm):
+    from .brushtools import write_brushes
+    obj, result, recs, mine = plan
+    src = source(obj)
     if obj.data.users > 1:                             # (linked duplicates: only this one is cut)
         obj.data = obj.data.copy()
     if src is None:
         src = obj.data.copy()
         src.name = obj.data.name + ".uncut"
         obj[UNCUT] = src
-    recs = {CUTTER_TAG: _Side(obj.active_material, None, False)}
-    parts, recs = read_brushes(obj, upm, 0, recs, mesh=src, snap=SNAP)
+    write_brushes(obj, result, recs, upm)
+    _dirty.add(obj.name_full)
     if not mine:                                       # (no cutter reaches it any more: whole again)
-        write_brushes(obj, [raw for _s, _c, raw in parts], recs, upm)
-        del obj[UNCUT]
-        if src.users == 0:
-            bpy.data.meshes.remove(src)
+        _forget_source(obj)
         return True
-    write_brushes(obj, _cut(parts, [s for sets in mine for s in sets]), recs, upm)
+    obj[STAMP] = fingerprint(obj)
     return True
+
+
+def recut_object(obj, upm: float, every) -> bool:
+    plan = _plan(obj, upm, every)
+    return _commit(plan, upm) if plan else False
 
 
 def recut(context, upm: float, boxes=None, objs=None) -> int:
@@ -130,40 +335,36 @@ def recut(context, upm: float, boxes=None, objs=None) -> int:
     boxes (where a cutter was, where it is). objs: only these. Returns how many were made again."""
     context.view_layer.update()
     every = cutters(context, upm)
-    n = 0
+    plans = []
     for obj in (list(objs) if objs is not None else list(context.view_layer.objects)):
         if not blockgrid.is_blockout(obj) or blockgrid.is_cutter(obj):
             continue
         if boxes is not None and not any(_reach(box(obj, source(obj)), b) for b in boxes):
             continue
-        n += bool(recut_object(obj, upm, every))
-    if n:
+        plan = _plan(obj, upm, every)
+        if plan: plans.append(plan)
+    # Validate every subtraction before touching any source/result mesh.
+    for plan in plans: _commit(plan, upm)
+    if plans:
         blockgrid.touch()
-    return n
+    return len(plans)
 
 
 def apply(context, upm: float, only=None) -> int:
     """Cutters made permanent: what each cuts stays cut for good (it becomes the shape of the objects it reaches)
-    and the cutter is removed. only: these cutters (all of them otherwise). Returns how many were applied."""
-    from .brushtools import write_brushes
+    and the cutter is removed. Returns how many were applied."""
+    if only is not None:
+        raise ValueError('Apply Cutters currently applies all cutters together')
     context.view_layer.update()
-    done = [c for c in cutters(context, upm) if only is None or c[0] in only]
-    if not done:
-        return 0
+    # Re-evaluate new targets before removing cutters, even when no prior cut exists.
+    recut(context, upm)
+    done = cutters(context, upm)
+    conflicts = [o for o in context.view_layer.objects if source(o) is not None and protected(o)]
+    # Recut already validated and committed the final visible result for every clean
+    # object. Conflicts retain the user's visible edits. No second subtraction needed.
     for obj in list(context.view_layer.objects):
-        src = source(obj)
-        if src is None or not blockgrid.is_blockout(obj):
-            continue
-        sets = [s for _c, b, group in done if _reach(box(obj, src), b) for s in group]
-        if not sets:
-            continue
-        if src.users > 1:                              # (a copy of the object has the same one: this one's own)
-            src = src.copy()
-            obj[UNCUT] = src
-        parts, recs = read(obj, upm)
-        write_brushes(obj, _cut(parts, sets), recs, upm, mesh=src)
+        if source(obj) is not None: _forget_source(obj)
     for c, _b, _sets in done:
         bpy.data.objects.remove(c, do_unlink=True)
-    recut(context, upm)
     blockgrid.touch()
-    return len(done)
+    return len(done) or len(conflicts)

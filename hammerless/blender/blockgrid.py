@@ -205,7 +205,7 @@ def frame_of(obj, index: int):
             float(got["o"][index][0]), float(got["o"][index][1]))
 
 
-def cast(context, dg, origin, direction, kind: str = "SOLID"):
+def cast(context, dg, origin, direction, kind: str = "SOLID", accept=None):
     """scene.ray_cast, past the faces that are hidden (a hidden brush is not there to point at) and, kind "SOLID":
     past the cutters (they are not there to draw on); kind "CUTTER": past everything but the cutters."""
     from mathutils import Vector
@@ -217,6 +217,8 @@ def cast(context, dg, origin, direction, kind: str = "SOLID"):
         if not hit:
             return got
         skip = is_cutter(obj) if kind == "SOLID" else not is_cutter(obj)
+        if not skip and accept is not None and not accept(obj):
+            skip = True
         if not skip and obj is not None and obj.type == "MESH":
             me = obj.data
             skip = 0 <= index < len(me.polygons) and me.polygons[index].hide

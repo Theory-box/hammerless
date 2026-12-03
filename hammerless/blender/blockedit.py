@@ -69,20 +69,33 @@ def write(obj, pieces, recs, upm: float) -> None:
     cut again. Of a cutter: everything near where it was and where it is now is cut again."""
     from . import blockcut
     from .brushtools import write_brushes
+    if blockcut.protected(obj):
+        raise ValueError('Apply Cutters first to preserve edits to ' + obj.name)
     pieces = [p for p in pieces if p is not None]
-    if obj.data.users > 1:                             # (linked duplicates: only this one is changed)
-        obj.data = obj.data.copy()
-    if blockgrid.is_cutter(obj):
-        before = blockcut.box(obj)
-        write_brushes(obj, pieces, recs, upm)
-        blockcut.recut(bpy.context, upm, boxes=[before, blockcut.box(obj)])
-    else:
-        src = blockcut.source(obj)
-        if src is not None and src.users > 1:          # (a copy of the object has the same one: this one's own)
-            src = src.copy()
-            obj[blockcut.UNCUT] = src
-        write_brushes(obj, pieces, recs, upm, mesh=src)
-        blockcut.recut(bpy.context, upm, objs=[obj])
+    original, source = obj.data, blockcut.source(obj)
+    working = original.copy(); obj.data = working
+    src = source.copy() if source is not None else None
+    if src is not None: obj[blockcut.UNCUT] = src
+    try:
+        if blockgrid.is_cutter(obj):
+            before = blockcut.box(obj)
+            write_brushes(obj, pieces, recs, upm)
+            blockcut.recut(bpy.context, upm, boxes=[before, blockcut.box(obj)])
+        else:
+            write_brushes(obj, pieces, recs, upm, mesh=src)
+            blockcut.recut(bpy.context, upm, objs=[obj])
+    except Exception:
+        obj.data = original
+        if source is not None: obj[blockcut.UNCUT] = source
+        elif blockcut.UNCUT in obj: del obj[blockcut.UNCUT]
+        blockgrid.touch()
+        raise
+    finally:
+        for me in (original, source, working, src):
+            if me is not None:
+                try:
+                    if me.users == 0: bpy.data.meshes.remove(me)
+                except ReferenceError: pass
     blockgrid.touch()
 
 
@@ -344,6 +357,8 @@ def show_all(context, upm: float) -> int:
         if obj.type != "MESH" or obj.get(HIDDEN) is None:
             continue
         home = bpy.data.objects.get(obj[HIDDEN]) if obj[HIDDEN] else None
+        if blockcut.protected(obj) or (home is not None and blockcut.protected(home)):
+            continue  # Keep the hidden/source relationship intact until edits are applied.
         obj.hide_set(False)
         del obj[HIDDEN]
         n += 1
@@ -368,6 +383,9 @@ class EditTools:
         return "CUTTER" if self.sticky == "CARVE" else "SOLID"
 
     def _mine(self, obj) -> bool:
+        if getattr(self, 'workspace_scope', ''):
+            from . import blockworkspace
+            return blockworkspace.in_scope(obj, bpy.data.objects.get(self.workspace_scope), self.sticky == 'CARVE')
         return blockgrid.is_cutter(obj) if self.sticky == "CARVE" else blockgrid.is_blockout(obj)
 
     def _brush_click(self, context, event, what: str) -> None:
@@ -384,12 +402,15 @@ class EditTools:
         else:
             origin, direction = self._ray(context, event)
             dg = context.evaluated_depsgraph_get()
-            hit, loc, normal, index, obj, _m = blockgrid.cast(context, dg, origin, direction, self._kind())
+            hit, loc, normal, index, obj, _m = blockgrid.cast(context, dg, origin, direction, self._kind(), self._mine)
             if not hit or not self._mine(obj):
                 self.report({"WARNING"}, "Point at a cutter" if self._kind() == "CUTTER"
                             else "Point at a brush of a blockout object")
                 return
             name = obj.name
+            if blockcut.protected(obj):
+                self.report({'WARNING'}, 'Apply Cutters first to preserve edits to ' + name)
+                return
             if what == "HIDE":
                 m = Vector(normal).normalized()
                 if hide_brush(obj, self.upm, m, (Vector(loc) * self.upm).dot(m), Vector(loc) * self.upm) is None:
@@ -531,15 +552,22 @@ class EditTools:
         self._edit_reset()
         origin, direction = self._ray(context, event)
         dg = context.evaluated_depsgraph_get()
-        hit, loc, normal, index, obj, matrix = blockgrid.cast(context, dg, origin, direction, self._kind())
+        hit, loc, normal, index, obj, matrix = blockgrid.cast(context, dg, origin, direction, self._kind(), self._mine)
         if not hit or not self._mine(obj):
             if hit and obj is not None:
                 self.edit_text = "not a blockout object"
             return
         upm = self.upm
+        from . import blockcut
+        if blockcut.protected(obj):
+            self.edit_text = 'Result edited: Apply Cutters first to keep your edits'
+            return
         parts, recs = brushes(obj, upm)
         n = Vector(normal).normalized()
         d = (Vector(loc) * upm).dot(n)
+        if blockcut.source(obj) is not None and self.tool not in ('HOLLOW', 'DUP', 'CUT') and find_piece(parts, n, d, Vector(loc)*upm) is None:
+            self.edit_text = 'Cut-created face: edit its cutter (tap Ctrl), or Apply Cutters first'
+            return
         hot = {"obj": obj, "loc": Vector(loc), "n": n, "d": d, "parts": parts, "recs": recs}
         me = obj.evaluated_get(dg).data
         pts = [matrix @ me.vertices[i].co for i in me.polygons[index].vertices] if 0 <= index < len(me.polygons) else []
@@ -550,7 +578,13 @@ class EditTools:
             if not lines:
                 return
         elif tool in ("HOLLOW", "DUP"):
-            lines = edges([raw for _s, _c, raw in parts], upm)
+            if tool == 'DUP' and getattr(self, 'workspace_scope', ''):
+                found = find_piece(parts, n, d, Vector(loc) * upm)
+                if found is None: return
+                hot['dup_parts'] = [parts[found[0]][2]]
+                lines = edges(hot['dup_parts'], upm)
+            else:
+                lines = edges([raw for _s, _c, raw in parts], upm)
         elif tool == "CUT":
             a, b = self._face_frame(context, event, obj, index, normal, loc, snap)
             self.marker = (self.u * a + self.v * b + self.n * self.d0) / upm
@@ -732,7 +766,7 @@ class EditTools:
             count = self.copies + 1
             offsets = [way * (k / count) for k in range(1, count + 1)]
             self.plan = offsets if way.length > 1e-6 else None
-            raws = [raw for _s, _c, raw in parts]
+            raws = ed.get('dup_parts', [raw for _s, _c, raw in parts])
             lines = [q for off in offsets for q in edges(raws, upm, None, off)] if self.plan else lines
             self.edit_text = f"{da:+g}, {db:+g}" + (f"   {self.copies} in between" if self.copies else "   wheel: more")
         elif tool == "HOLLOW":
@@ -756,8 +790,18 @@ class EditTools:
         recs = dict(ed["recs"])
         if tool in ("BEVEL", "EXTRUDE"):                   # (the new faces look like the side they came from)
             recs[CUTTER_TAG + 1] = recs.get(ed["found"][1][2], recs[CUTTER_TAG])
+        made = []
         try:
-            if tool == "DUP":
+            if tool == 'DUP' and getattr(self, 'workspace_scope', ''):
+                from ..core.csg import Piece
+                pieces = [raw for _s, _c, raw in ed['parts']]
+                for off in self.plan:
+                    for raw in ed.get('dup_parts', pieces[:]):
+                        sides = [(n, d + Vector(n).dot(Vector(off)), tag) for n, d, tag in raw.sides]
+                        faces = [[tuple(Vector(v) + Vector(off)) for v in face] for face in raw.faces]
+                        pieces.append(Piece(sides, faces))
+                write(ed['obj'], pieces, recs, self.upm)
+            elif tool == "DUP":
                 made = duplicate(ed["obj"], self.plan, self.upm)
                 if blockgrid.is_cutter(ed["obj"]):         # (more cutters: what they reach is cut)
                     context.view_layer.update()
@@ -773,10 +817,19 @@ class EditTools:
             else:
                 write(ed["obj"], self.plan[0], recs, self.upm)
                 self.report({"INFO"}, f"{NAMES[tool]}: {ed['obj'].name}")
+        except ValueError as ex:
+            if tool == 'DUP':
+                for o in made:
+                    me = o.data; bpy.data.objects.remove(o, do_unlink=True)
+                    if me.users == 0: bpy.data.meshes.remove(me)
+            self.report({'ERROR'}, str(ex))
+            self._start_over()
+            return
         except ReferenceError:                             # (the object went meanwhile)
             self._start_over()
             return
         self.made += 1
+        if getattr(self, 'workspace_edit', ''): self.workspace_complete = True
         try:
             bpy.ops.ed.undo_push(message=NAMES[tool])
         except RuntimeError:

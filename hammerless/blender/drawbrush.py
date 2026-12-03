@@ -355,6 +355,10 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                       "Ctrl: snap to the brush under the mouse; Shift: off the grid; Alt+click a face: draw on its grid (Alt+click empty space: back to normal); Ctrl / Shift / Alt + right click: delete / hide a brush / show all; "
                       "right mouse: drop the shape; Esc: leave the tool")
     bl_options = {"REGISTER", "UNDO"}
+    workspace_scope: bpy.props.StringProperty(options={"SKIP_SAVE"})
+    workspace_edit: bpy.props.StringProperty(options={"SKIP_SAVE"})
+    workspace_sub: bpy.props.StringProperty(default="SIDE", options={"SKIP_SAVE"})
+    workspace_draw: bpy.props.BoolProperty(default=False, options={"SKIP_SAVE"})
     mode: EnumProperty(name="Mode", default="ADD", items=[
         ("ADD", "Add", "A new brush object"),
         ("CARVE", "Cutter", "The shape is a cutter: it stays, as a wireframe, and is cut out of every blockout "
@@ -900,13 +904,14 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         self.flip = self.turn = False
         self.made = 0
         self.tool = "DRAW"                         # (or one of blockedit's: MOVE, CUT, HOLLOW, BEVEL, DUP, EXTRUDE)
-        self.sub = "SIDE"                          # (what Move moves: a SIDE, an EDGE, a CORNER)
+        self.workspace_complete = False
+        self.tool = self.workspace_edit or self.tool
+        self.sub = self.workspace_sub if self.workspace_edit else "SIDE" # (what Move moves: a SIDE, an EDGE, a CORNER)
         self.sticky = self.mode                    # (ADD, or CARVE: cutter mode. A tap of Ctrl switches)
         self.tap = None                            # (Ctrl went down: when, and where the mouse was)
         if self.shape not in self._shapes():
             self.shape = "BLOCK"
-        if blockcut.cutters(context, self.upm):    # (things may have been moved since: the cuts as they are now)
-            blockcut.recut(context, self.upm)
+        blockcut.sync(context)
         self.plane = None
         self.ou = self.ov = 0.0
         self.mouse_px = (0, 0)
@@ -944,9 +949,21 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         self.closing = self.bad = False
         self.preset = None                             # (cutter mode's doorway or window as it would be here)
         self._edit_reset()
-        blockgrid.show_cutters(bpy.context, self.sticky == "CARVE")    # (cutters show in cutter mode only)
+        if (self.workspace_draw or self.workspace_edit) and blockworkspace.active is not None:
+            workspace = blockworkspace.active
+            if not workspace.owner() or not blockgrid.is_cutter(workspace.owner()):
+                workspace.subtract = self.sticky == 'CARVE'
+            workspace.visibility(bpy.context)
+        else:
+            blockgrid.show_cutters(bpy.context, self.sticky == "CARVE")
 
     def _status(self, context):
+        if self.workspace_draw or self.workspace_edit:
+            scope = 'EDIT ' + self.workspace_scope if self.workspace_scope else 'SHAPE'
+            description = self._edit_status() if self.workspace_edit else f'DRAW {self.shape} · {self.stage} · 1–7 shape · Ctrl Add/Subtract'
+            context.area.header_text_set(f'{scope} | {description} | Esc cancel / return to selection')
+            context.area.tag_redraw()
+            return
         if context.area is None:
             return
         if self.tool != "DRAW":
@@ -1011,7 +1028,10 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
 
     def _end(self, context):
         _draw["op"] = None
-        blockgrid.show_cutters(context, False)         # (out of the tool: only the holes)
+        if (self.workspace_draw or self.workspace_edit) and blockworkspace.active is not None:
+            blockworkspace.active.visibility(context)
+        else:
+            blockgrid.show_cutters(context, False)
         for key in ("handler", "text"):
             if _draw[key] is not None:
                 bpy.types.SpaceView3D.draw_handler_remove(_draw[key], "WINDOW")
@@ -1026,7 +1046,11 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
 
     def modal(self, context, event):
         try:
-            return self._modal(context, event)
+            result = self._modal(context, event)
+            if self.workspace_complete:
+                self._end(context)
+                return {'CANCELLED'}  # The edit already pushed its undo step.
+            return result
         except Exception as ex:                        # (never left half on: the overlay and header go)
             self._end(context)
             from .ops import error_text
@@ -1039,6 +1063,20 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         if context.area is None:                       # (its view was closed)
             self._end(context)
             return {"CANCELLED"}
+        if self.workspace_edit and event.value == 'PRESS' and event.type in ('ESC', 'RIGHTMOUSE'):
+            self._end(context)
+            return {'CANCELLED'}
+        if self.workspace_edit and event.value == 'PRESS' and event.type in blockedit.TOOLS:
+            return {'RUNNING_MODAL'}
+        if (self.workspace_draw or self.workspace_edit) and event.type == 'RIGHTMOUSE' and (event.ctrl or event.shift or event.alt):
+            return {'RUNNING_MODAL'}
+        if self.workspace_draw and event.value == "PRESS":
+            if event.type == "ESC" and self.stage != "HOVER":
+                self._start_over()
+                self._status(context)
+                return {"RUNNING_MODAL"}
+            if event.type in blockedit.TOOLS or event.type == "TAB":
+                return {"RUNNING_MODAL"}
         if event.type == "ESC" and event.value == "PRESS":
             if self.tool != "DRAW":                    # (out of a changing tool: back to drawing the same shape)
                 self.tool = "DRAW"
@@ -1063,8 +1101,10 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             elif event.value == "RELEASE" and self.tap is not None:
                 when, px = self.tap
                 self.tap = None
-                if (time.monotonic() - when < 0.5 and self.stage == "HOVER"
+                if (not self.workspace_edit and time.monotonic() - when < 0.5 and self.stage == "HOVER"
                         and math.hypot(self.mouse_px[0] - px[0], self.mouse_px[1] - px[1]) < 12):
+                    if self.workspace_scope and blockgrid.is_cutter(bpy.data.objects.get(self.workspace_scope)):
+                        return {'RUNNING_MODAL'}
                     self.sticky = "ADD" if self.sticky == "CARVE" else "CARVE"
                     if self.shape not in self._shapes():       # (not a shape of this mode)
                         self.shape = "BLOCK"
@@ -1332,17 +1372,40 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             obj = add_shape(context, drawn, mat)
             if obj is not None:
                 self.made += 1
-                blockcut.recut(context, self.upm, objs=[obj])      # (drawn where a cutter is: cut by it)
+                try:
+                    if self.workspace_scope:
+                        target = bpy.data.objects.get(self.workspace_scope)
+                        if target is None: raise ValueError('The editing object was deleted')
+                        blockworkspace.append_shape(target, obj, self.upm)
+                        obj = target
+                    else:
+                        blockcut.recut(context, self.upm, objs=[obj])
+                except ValueError:
+                    me = obj.data; bpy.data.objects.remove(obj, do_unlink=True)
+                    if me.users == 0: bpy.data.meshes.remove(me)
+                    raise
                 self.report({"INFO"}, f"{bs.NAMES[self.shape]} {drawn.size_text()}: {len(drawn.pieces())} brush(es)")
         else:
             obj = add_shape(context, drawn, mat)       # (a cutter: it stays, and what it reaches is cut)
             if obj is not None:
                 blockgrid.make_cutter(obj)
-                n = blockcut.recut(context, self.upm, boxes=[blockcut.box(obj)])
+                if self.workspace_scope:
+                    target = bpy.data.objects.get(self.workspace_scope)
+                    if target is None or blockgrid.is_cutter(target):
+                        me = obj.data; bpy.data.objects.remove(obj, do_unlink=True)
+                        if me.users == 0: bpy.data.meshes.remove(me)
+                        raise ValueError('Draw solid brushes when editing a cutter')
+                    blockcut.set_owner(obj, target)
+                try:
+                    n = blockcut.recut(context, self.upm, boxes=[blockcut.box(obj)])
+                except ValueError:
+                    me = obj.data; bpy.data.objects.remove(obj, do_unlink=True)
+                    if me.users == 0: bpy.data.meshes.remove(me)
+                    raise
                 self.made += 1
                 self.report({"INFO"}, f"Cutter {drawn.size_text()}: it cuts {n} blockout object{'s' if n != 1 else ''}"
                             if n else f"Cutter {drawn.size_text()}: it reaches no blockout object yet")
-        if not (self.settings.keep_drawing if self.settings is not None else self.keep):
+        if not self.workspace_draw and not (self.settings.keep_drawing if self.settings is not None else self.keep):
             self._end(context)
             return {"FINISHED"}
         try:
@@ -1395,7 +1458,11 @@ class HL_OT_blockout_apply(bpy.types.Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        n = blockcut.apply(context, context.scene.hammerless.units_per_meter)
+        try:
+            n = blockcut.apply(context, context.scene.hammerless.units_per_meter)
+        except ValueError as ex:
+            self.report({'ERROR'}, str(ex))
+            return {'CANCELLED'}
         self.report({"INFO"}, f"{n} cutter{'s' if n != 1 else ''} applied" if n else "There are no cutters")
         return {"FINISHED"} if n else {"CANCELLED"}
 
@@ -1555,6 +1622,7 @@ class HL_PT_blockout(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         s = context.scene.hl_blockout
+        layout.operator("hammerless.shape_workspace", icon="RESTRICT_SELECT_OFF")
         grid = layout.grid_flow(row_major=True, columns=2, even_columns=True, even_rows=True, align=True)
         for i, key in enumerate(bs.DRAWN):
             op = grid.operator("hammerless.draw_brush", text=f"{i + 1}  {bs.NAMES[key]}")
@@ -1565,6 +1633,14 @@ class HL_PT_blockout(bpy.types.Panel):
             op = grid.operator("hammerless.draw_brush", text=f"{i + 1}  {bs.NAMES[key]}")
             op.shape, op.mode = key, "CARVE"
         layout.operator("hammerless.blockout_apply", icon="CHECKMARK")
+        conflicts = [o.name for o in context.view_layer.objects if o.get(blockcut.CONFLICT)]
+        if conflicts:
+            box = layout.box()
+            box.label(text='Edited results preserved; cuts paused', icon='ERROR')
+            for name in conflicts[:4]: box.label(text=name)
+            box.label(text='Apply Cutters to keep the visible edits')
+        if blockcut.last_error:
+            layout.label(text=blockcut.last_error, icon='ERROR')
         col = layout.column(align=True)
         col.scale_y = 0.8
         col.label(text="Click, move, click; then the height, click", icon="INFO")
@@ -1648,13 +1724,23 @@ CLASSES = (HL_BlockoutSettings, HL_OT_draw_brush, HL_OT_blockout_player, HL_OT_b
            HL_PT_blockout_player)
 
 
+from . import blockworkspace
+CLASSES += blockworkspace.CLASSES
+
+
 def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
+    blockworkspace.HL_OT_shape_duplicate_move.define('HAMMERLESS_OT_shape_duplicate')
+    blockworkspace.HL_OT_shape_duplicate_move.define('TRANSFORM_OT_translate')
     bpy.types.Scene.hl_blockout = bpy.props.PointerProperty(type=HL_BlockoutSettings)
+    blockcut.register()
 
 
 def unregister():
+    if blockworkspace.active is not None:
+        blockworkspace.active.finish(bpy.context)
+    blockcut.unregister()
     for key in ("handler", "text"):
         if _draw[key] is not None:
             bpy.types.SpaceView3D.draw_handler_remove(_draw[key], "WINDOW")

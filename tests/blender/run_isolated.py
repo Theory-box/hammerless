@@ -71,6 +71,8 @@ def main():
     parser.add_argument('--blender',required=True)
     parser.add_argument('--script',required=True,type=Path)
     parser.add_argument('--timeout',type=float,default=120)
+    parser.add_argument('--simulate-events',action='store_true')
+    parser.add_argument('--background',action='store_true')
     parser.add_argument('--log',required=True,type=Path)
     parser.add_argument('args',nargs=argparse.REMAINDER)
     args=parser.parse_args();root=Path(__file__).resolve().parents[2]
@@ -87,7 +89,9 @@ def main():
         else:
             import fcntl
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        result=run_process([args.blender,'--factory-startup','--python-exit-code','1','--python',str(script),*args.args],root,args.log,args.timeout)
+        flags=['--enable-event-simulate'] if args.simulate_events else []
+        if args.background:flags.append('--background')
+        result=run_process([args.blender,'--factory-startup',*flags,'--python-exit-code','1','--python',str(script),*args.args],root,args.log,args.timeout)
         args.log.with_suffix('.process.json').write_text(json.dumps(result,indent=2))
         print(json.dumps(result),flush=True)
         if result['timed_out'] or result['returncode']!=0:raise SystemExit(1)

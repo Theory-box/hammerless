@@ -424,6 +424,12 @@ def read_map(context, root: str | None):
     map_text or None, report)."""
     s = context.scene.hammerless
     rep = Report()
+    from . import blockcut
+    try:
+        blockcut.prepare_export(context)
+    except ValueError as ex:
+        rep.errors.append(str(ex))
+        return None, None, rep
     from .props import MAP_NAME_MAX, clean_map_name
     if s.map_name and len(s.map_name) > MAP_NAME_MAX:
         rep.errors.append(f"Map Name '{s.map_name}' is {len(s.map_name)} characters: the game can't join a map whose "
@@ -658,6 +664,12 @@ def export_selected(op, context) -> tuple[str | None, Report]:
     from .mapcollection import only_objects
     s = context.scene.hammerless
     rep = Report()
+    from . import blockcut
+    try:
+        blockcut.prepare_export(context)
+    except ValueError as ex:
+        rep.errors.append(str(ex))
+        return None, rep
     names = selection_family(context)
     if not names:
         rep.errors.append("Nothing is selected")
