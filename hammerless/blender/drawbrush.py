@@ -931,6 +931,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         self.cand = None                               # (the corner under the mouse)
         self.closing = self.bad = False
         self._edit_reset()
+        blockgrid.show_cutters(bpy.context, self.sticky == "CARVE")    # (cutters show in cutter mode only)
 
     def _status(self, context):
         if context.area is None:
@@ -994,6 +995,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
 
     def _end(self, context):
         _draw["op"] = None
+        blockgrid.show_cutters(context, False)         # (out of the tool: only the holes)
         for key in ("handler", "text"):
             if _draw[key] is not None:
                 bpy.types.SpaceView3D.draw_handler_remove(_draw[key], "WINDOW")

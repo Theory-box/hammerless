@@ -152,7 +152,8 @@ def press(x, y, z):
 # ---- a tap of Ctrl: cutter mode. A block drawn on the wall's face, 64 x 64, through the wall
 def drawn():
     c = cutter()
-    check(c is not None and c.display_type == "WIRE" and not blockgrid.is_blockout(c), "the shape is a cutter, a wireframe")
+    check(c is not None and c.display_type == "WIRE" and not blockgrid.is_blockout(c) and c.visible_get(),
+          "the shape is a cutter, a wireframe, shown in cutter mode")
     if c is None:
         return
     print("CUT       cutter x", xs(c), "wall", len(wall().data.vertices), "corners, volume", round(volume(wall())))
@@ -194,6 +195,7 @@ def raised():
 
 
 steps += tap() + [lambda: check(op().sticky == "ADD", "a tap again: back to normal")]
+steps += [lambda: check(not cutter().visible_get(), "in normal mode the cutter is not shown, only its hole")]
 steps += key("M") + move(-96, 208, 128) + move(-100, 208, 128)
 steps += [lambda: check(op().hot is not None and op().hot["obj"].name == "Wall", "in normal mode the tools see the wall")]
 steps += press(-100, 208, 128) + move(-100, 208, 144) + move(-100, 208, 160) + press(-100, 208, 160) + [raised]
@@ -205,7 +207,8 @@ def whole():
     check(abs(volume(wall()) - 256 * 16 * 160) < 2.0, f"all of it ({volume(wall()):.0f})")
 
 
-steps += tap() + [lambda: ev("MOUSEMOVE", "NOTHING", *spot(64, 200, 64)),
+steps += tap() + [lambda: check(cutter().visible_get(), "in cutter mode it shows again"),
+                  lambda: ev("MOUSEMOVE", "NOTHING", *spot(64, 200, 64)),
                   lambda: ev("LEFT_CTRL", "PRESS", *spot(64, 200, 64)),
                   lambda: ev("RIGHTMOUSE", "PRESS", *spot(64, 200, 64), ctrl=True),
                   lambda: ev("RIGHTMOUSE", "RELEASE", *spot(64, 200, 64), ctrl=True),

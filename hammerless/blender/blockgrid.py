@@ -87,6 +87,13 @@ def make_cutter(obj) -> None:
     obj.hammerless.role = "IGNORE"
 
 
+def show_cutters(context, on: bool) -> None:
+    """Cutters are seen in the blockout tool's cutter mode only: otherwise just the holes they make."""
+    for obj in context.view_layer.objects:
+        if is_cutter(obj) and obj.hide_get() == on:
+            obj.hide_set(not on)
+
+
 def _world(co, m):
     return co.reshape(-1, 3).astype(np.float64) @ m[:3, :3].T + m[:3, 3]
 
