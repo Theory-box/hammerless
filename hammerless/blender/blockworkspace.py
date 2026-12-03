@@ -46,6 +46,8 @@ EDIT_ACTIONS={'EXTRUDE':{'SIDE'},'BEVEL':{'EDGE'},'HOLLOW':{'BRUSH'},
 
 def available(action):
     if active is None: return False
+    if action=='CONVERT_SUBTRACT':return bool(active.owner() and not active.subtract and not blockgrid.is_cutter(active.owner()) and active.component=='BRUSH' and active.selections)
+    if action.startswith('COMPONENT:'):return active.owner() is not None
     if not active.owner():
         if action in ('EXTRUDE','BEVEL','HOLLOW','CUT'):return False
         if action in ('MOVE','ROTATE','SCALE','DUPLICATE','DELETE','HIDE','ISOLATE','EDIT'):
@@ -55,7 +57,7 @@ def available(action):
     if action=='MOVE': return active.selected_hit is not None
     if action in EDIT_ACTIONS:
         return (active.component in EDIT_ACTIONS[action] and active.selected_hit is not None
-                and (action in ('HIDE','ISOLATE') or len(active.selections)==1))
+                and (action in ('HIDE','ISOLATE','DUPLICATE') or len(active.selections)==1))
     return True
 
 def selection_hint():
@@ -158,6 +160,7 @@ class HL_MT_shape_context(bpy.types.Menu):
         if active and active.owner():
             actions += [('Extrude — E', 'EXTRUDE'), ('Bevel — B', 'BEVEL'), ('Cut — C', 'CUT'), ('Hollow - Shift+O', 'HOLLOW')]
         else: actions += [('Rotate — R', 'ROTATE'), ('Scale — S', 'SCALE')]
+        actions += [('Vertex - 1','COMPONENT:CORNER'),('Edge - 2','COMPONENT:EDGE'),('Face - 3','COMPONENT:SIDE'),('Brush - 4','COMPONENT:BRUSH'),('Convert to Subtract','CONVERT_SUBTRACT')]
         actions += [('Hide - H','HIDE'),('Reveal - Alt+H','REVEAL'),('Isolate - Shift+H','ISOLATE')]
         actions += [('Delete Whole Brush - X' if active and active.owner() else 'Delete Selected - X', 'DELETE'), ('Leave Workspace', 'LEAVE')]
         for title, action in actions:
@@ -466,6 +469,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
         if context.mode != 'OBJECT': return self.finish(context)
         if self.child:
             if drawbrush._draw['op'] is not None:
+                if context.area!=self.area or context.region is None or context.region.type!='WINDOW':return {'PASS_THROUGH'}
                 if event.type in ('WHEELUPMOUSE','WHEELDOWNMOUSE','WHEELINMOUSE','WHEELOUTMOUSE') and drawbrush._draw['op'].tool=='BEVEL': return {'RUNNING_MODAL'}
                 return {'PASS_THROUGH'} if event.type in drawbrush.NAVIGATION or context.region is None or context.region.type != 'WINDOW' else {'RUNNING_MODAL'}
             self.child = False; self.selected_lines = []; self.selected_hit = None
@@ -515,6 +519,21 @@ class HL_OT_shape_workspace(bpy.types.Operator):
                 self.selected_hit = None; self.selected_lines = []; self.hover_lines = []
                 self.hover_fill=[];self.clear_selection()
                 self.status(); return {'RUNNING_MODAL'}
+        if action and action.startswith('COMPONENT:') and self.owner():
+            self.component=action.split(':',1)[1];self.clear_selection();self.hover_lines=[];self.hover_fill=[];self.hover_points=[]
+            self.status();return {'RUNNING_MODAL'}
+        if action=='CONVERT_SUBTRACT':
+            if not available(action):return {'RUNNING_MODAL'}
+            from . import blockconvert
+            try:
+                cutter=blockconvert.convert(context,self.selections,self.owner(),context.scene.hammerless.units_per_meter)
+            except ValueError as ex:
+                self.report({'WARNING'},str(ex));return {'RUNNING_MODAL'}
+            self.clear_selection();self.hover_lines=[];self.hover_fill=[];self.hover_points=[]
+            self.visibility(context);self.rebuild_dim(context);self.status()
+            bpy.ops.ed.undo_push(message='Convert Brush to Cutter')
+            self.report({'INFO'},'Converted to a local cutter; tap Ctrl to view it')
+            return {'RUNNING_MODAL'}
         if action in (*EDIT_ACTIONS,'MOVE','ROTATE','SCALE') and not available(action):
             self.report({'INFO'},'Select a compatible component first')
             return {'RUNNING_MODAL'}
@@ -541,7 +560,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             return {'RUNNING_MODAL'}
         edit_actions = {'MOVE':'MOVE','EXTRUDE':'EXTRUDE','BEVEL':'BEVEL','CUT':'CUT','HOLLOW':'HOLLOW','DUPLICATE':'DUP'}
         if owner and action in edit_actions:
-            if action not in ('MOVE','CUT') and len(self.selections)>1:
+            if action not in ('MOVE','CUT','DUPLICATE') and len(self.selections)>1:
                 self.report({'INFO'},'Select one component for this operation');return {'RUNNING_MODAL'}
             bpy.ops.hammerless.draw_brush('INVOKE_DEFAULT', mode='CARVE' if self.subtract else 'ADD',
                 workspace_scope=owner.name, workspace_edit=edit_actions[action], workspace_sub=self.component, workspace_drag=drag)
@@ -561,7 +580,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
                 child._edit_hover(context, picked, True)
                 if child.hot is not None:
                     primary=child.hot;group=[]
-                    if action=='MOVE':
+                    if action in ('MOVE','DUPLICATE'):
                         for item in self.selections[:-1]:
                             target=bpy.data.objects.get(item['hit'][0])
                             if target is None:continue

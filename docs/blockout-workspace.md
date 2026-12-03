@@ -101,7 +101,7 @@ selected source objects. Copies are independent geometry, not linked instances.
 
 Edit actions follow selection type: E on a face, B on an edge, Shift+O and
 Shift+D on a whole brush. Hollow requires a selected brush. Single-component
-operations are hidden for a multiple selection; G and brush hide/isolate support
+operations are hidden for a multiple selection; G, Shift+D and brush hide/isolate support
 multiple selections. Unsupported shortcuts are consumed without invoking Blender.
 
 During bevel, the wheel changes segments (1–16) and never zooms. One segment is a
@@ -112,9 +112,24 @@ Surface overlays use clip-space depth bias and retain depth testing. Vertex/edge
 markers appear only during component selection, not while drawing or transforming.
 Leaving the tool hides its grid and all its cues; background cutter updates continue.
 
-Next batch (requested, not implemented): make right-click mirror the active tool's
-available shortcut actions, including shape choices while drawing. Keep bottom hints.
-
 C starts a line cut from any Edit selection mode, without a prior selection. Click
 the start and end on the surface to cut through it. Esc leaves an active drawing
 tool before C. This is separate from Add/Subtract Boolean drawing.
+
+
+### Group copies and context menus
+
+Shift+D copies all selected objects in Shape Mode and all selected whole brushes
+in Edit mode. X/Y/Z constrains placement; the wheel adds copies between the start
+and end positions for brush duplication. Copies retain independent geometry.
+
+Right-click in drawing shows the allowed numbered shape choices and current tool
+options. Mid-stroke shape switching explicitly cancels the unfinished shape.
+Right-click during an edit offers applicable constraints, confirmation, cancellation
+and segment/copy controls. Escape still cancels. The selection menu offers component
+modes and compatible editing operations.
+
+In Edit / Add / Brush selection, Convert to Subtract moves the selected source
+brushes into a normal local cutter. It is hidden until Subtract mode and follows
+the usual live cutter updates. Converting every brush retains an empty owner so
+local scope is not silently changed into a global cutter.

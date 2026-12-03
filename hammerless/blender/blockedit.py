@@ -179,6 +179,25 @@ def plan_selection_move(targets, sub, way, coplanar=False):
     return plans
 
 
+def plan_selection_duplicate(targets, offsets):
+    """Copy each selected source brush once per offset, grouped by source object."""
+    from ..core.csg import Piece
+    groups={}
+    for item in targets:
+        group=groups.setdefault(item['obj'].name,[item,{}])
+        group[1][item['index']]=item['parts'][item['index']][2]
+    plans=[]
+    for first,selected in groups.values():
+        pieces=[raw for _s,_c,raw in first['parts']]
+        for off in offsets:
+            for raw in selected.values():
+                sides=[(n,d+Vector(n).dot(off),tag) for n,d,tag in raw.sides]
+                faces=[[tuple(Vector(v)+off) for v in face] for face in raw.faces]
+                pieces.append(Piece(sides,faces))
+        plans.append((first['obj'],pieces,first['recs'],first['parts']))
+    return plans
+
+
 def plan_cut(parts, plane):
     """Every brush the plane passes through, in two: (all pieces, the new ones), or None when it cuts nothing."""
     from ..core import csg
@@ -899,6 +918,10 @@ class EditTools:
             offsets = [way * (k / count) for k in range(1, count + 1)]
             self.plan = offsets if way.length > 1e-6 else None
             raws = ed.get('dup_parts', [raw for _s, _c, raw in parts])
+            if getattr(self,'workspace_group',None):
+                chosen={(item['obj'].name,item['index']):item['parts'][item['index']][2] for item in self.workspace_group}
+                raws=list(chosen.values())
+                self.group_plans=plan_selection_duplicate(self.workspace_group,offsets) if self.plan else None
             lines = [q for off in offsets for q in edges(raws, upm, None, off)] if self.plan else lines
             self.edit_text = f"{da:+g}, {db:+g}" + (f"   {self.copies} in between" if self.copies else "   wheel: more")
         elif tool == "HOLLOW":
@@ -936,7 +959,7 @@ class EditTools:
             recs[CUTTER_TAG + 1] = recs.get(ed["found"][1][2], recs[CUTTER_TAG])
         made = []
         try:
-            if tool=='MOVE' and getattr(self,'group_plans',None):
+            if tool in ('MOVE','DUP') and getattr(self,'group_plans',None):
                 applied=[]
                 try:
                     for obj,raws,records,original in self.group_plans:

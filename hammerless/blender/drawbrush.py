@@ -347,6 +347,69 @@ def carve_shape(context, drawn: Drawn, material=None) -> int:
     return n
 
 
+def tool_menu_actions(op):
+    """Actions available in the active child tool, independent of popup drawing."""
+    actions=[]
+    if op.tool=='DRAW':
+        for index,key in enumerate(op._shapes()):
+            prefix='Cancel current shape; draw ' if op.stage!='HOVER' else 'Draw '
+            actions.append((prefix+bs.NAMES[key]+' - '+str(index+1),'SHAPE:'+key))
+        if op.stage=='HOVER' and not (op.workspace_scope and blockgrid.is_cutter(bpy.data.objects.get(op.workspace_scope))):
+            actions.append(('Toggle Add / Subtract - Ctrl','TOGGLE'))
+        if op.stage=='POLY':
+            actions.append(('Close polygon - Enter','KEY:RET'))
+            if len(op.poly or [])>1:actions.append(('Remove last point - Backspace','KEY:BACK_SPACE'))
+    elif op.stage=='EDIT':
+        if op.plan is not None:actions.append(('Confirm current preview - Enter / Click','CONFIRM'))
+        if op.tool=='BEVEL':
+            actions += [('More bevel segments - Wheel Up','KEY:WHEELUPMOUSE'),('Fewer bevel segments - Wheel Down','KEY:WHEELDOWNMOUSE')]
+        if op.tool=='DUP':
+            actions += [('More copies between - Wheel Up','KEY:WHEELUPMOUSE'),('Fewer copies between - Wheel Down','KEY:WHEELDOWNMOUSE')]
+        if op.tool=='MOVE' and op.sub=='SIDE':actions.append(('Toggle coplanar faces - L','KEY:L'))
+    if op.tool in ('MOVE','DUP','EXTRUDE','CUT') or (op.tool=='DRAW' and op.stage=='LINE'):
+        from .blocktransform import AXES
+        for name,axis in AXES.items():
+            if op.tool in ('CUT','DRAW') and abs(axis.dot(op.n))>1e-4:continue
+            if op.tool=='EXTRUDE' or (op.tool=='MOVE' and op.sub=='SIDE'):
+                normals=[item['n'] for item in getattr(op,'workspace_group',[]) if item]
+                if not normals and op.ed:normals=[op.ed['n']]
+                if normals and all(abs(axis.dot(n))<1e-4 for n in normals):continue
+            actions.append(('Constrain '+name+' - '+name,'KEY:'+name))
+    actions += [('Finer grid - [','KEY:LEFT_BRACKET'),('Coarser grid - ]','KEY:RIGHT_BRACKET')]
+    if op.workspace_draw and op.stage!='HOVER':actions.append(('Cancel current shape - Esc','RESET'))
+    actions.append(('Cancel tool / Return to selection - Esc','EXIT'))
+    return actions
+
+
+class HL_OT_blockout_tool_menu_action(bpy.types.Operator):
+    bl_idname='hammerless.blockout_tool_menu_action'
+    bl_label='Blockout Tool Action'
+    action:bpy.props.StringProperty()
+
+    def execute(self,context):
+        op=_draw['op']
+        if op is None:return {'CANCELLED'}
+        if self.action not in {action for _title,action in tool_menu_actions(op)}:
+            return {'CANCELLED'}
+        op.menu_action=self.action
+        if op.area:op.area.tag_redraw()
+        return {'FINISHED'}
+
+
+class HL_MT_blockout_tool_context(bpy.types.Menu):
+    bl_idname='HL_MT_blockout_tool_context'
+    bl_label='Current Blockout Tool'
+
+    def draw(self,context):
+        op=_draw['op']
+        if op is None:return
+        for title,action in tool_menu_actions(op):
+            self.layout.operator('hammerless.blockout_tool_menu_action',text=title).action=action
+        self.layout.separator()
+        self.layout.label(text='Hold Shift: off grid')
+        if op.tool not in ('BEVEL','HOLLOW'):self.layout.label(text='Hold Ctrl: surface / vertex snap')
+
+
 class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
     bl_idname = "hammerless.draw_brush"
     bl_label = "Draw Shape"
@@ -907,6 +970,8 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         self.tool = "DRAW"                         # (or one of blockedit's: MOVE, CUT, HOLLOW, BEVEL, DUP, EXTRUDE)
         self.constraint_axis = None
         self.area = context.area
+        self.menu_action=None
+        self.menu_event=None
         self.workspace_complete = False
         self.tool = self.workspace_edit or self.tool
         self.sub = self.workspace_sub if self.workspace_edit else "SIDE" # (what Move moves: a SIDE, an EDGE, a CORNER)
@@ -1065,6 +1130,38 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             return {"CANCELLED"}
 
     def _modal(self, context, event):
+        action=getattr(self,'menu_action',None)
+        if action:
+            self.menu_action=None
+            if action not in {value for _title,value in tool_menu_actions(self)}:return {'RUNNING_MODAL'}
+            if action=='EXIT':
+                self._end(context);return {'CANCELLED'}
+            if action=='RESET':self._start_over()
+            elif action.startswith('SHAPE:'):
+                self._start_over();self._shape_to(action.split(':',1)[1])
+            elif action=='TOGGLE':
+                self.sticky='ADD' if self.sticky=='CARVE' else 'CARVE'
+                if self.shape not in self._shapes():self.shape='BLOCK'
+                self._start_over()
+            elif action=='CONFIRM':
+                if self.plan is not None:self._edit_apply(context)
+            elif action.startswith('KEY:'):
+                from types import SimpleNamespace
+                values=dict(self.menu_event or {})
+                values.update(type=action.split(':',1)[1],value='PRESS',ctrl=False,shift=False,alt=False,oskey=False,is_repeat=False)
+                return self._modal(context,SimpleNamespace(**values))
+            self._status(context)
+            return {'RUNNING_MODAL'}
+        if (self.workspace_draw or self.workspace_edit) and event.type=='RIGHTMOUSE':
+            if event.value=='PRESS':self.tap=None
+            if context.area!=self.area or context.region is None or context.region.type!='WINDOW' or not self._over_view(context,event):return {'PASS_THROUGH'}
+            if event.value=='PRESS' and not (event.ctrl or event.shift or event.alt or event.oskey):
+                self.menu_event={key:getattr(event,key,0) for key in ('mouse_x','mouse_y','mouse_region_x','mouse_region_y')}
+                self.tap=None
+                bpy.ops.wm.call_menu(name='HL_MT_blockout_tool_context')
+            return {'RUNNING_MODAL'}
+        # Popup timer events must not reposition a preview using menu coordinates.
+        if (self.workspace_draw or self.workspace_edit) and event.type=='TIMER':return {'RUNNING_MODAL'}
         # Any chord cancels a pending Ctrl tap, even when handled by an early return.
         if event.value == 'PRESS' and event.type not in ('LEFT_CTRL','RIGHT_CTRL'):
             self.tap = None
@@ -1792,7 +1889,7 @@ class HL_PT_blockout_player(bpy.types.Panel):
         self.layout.label(text="Defaults: Left 4 Dead 2's survivor", icon="INFO")
 
 
-CLASSES = (HL_BlockoutSettings, HL_OT_draw_brush, HL_OT_blockout_player, HL_OT_blockout_mark, HL_OT_blockout_apply, HL_PT_blockout, HL_PT_blockout_sizes,
+CLASSES = (HL_BlockoutSettings, HL_OT_blockout_tool_menu_action, HL_MT_blockout_tool_context, HL_OT_draw_brush, HL_OT_blockout_player, HL_OT_blockout_mark, HL_OT_blockout_apply, HL_PT_blockout, HL_PT_blockout_sizes,
            HL_PT_blockout_player)
 
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Blockout: duplicate selected brush groups, context-sensitive drawing/edit popups, and Convert to Subtract for selected additive brushes. Line cut remains available in every Edit selection mode.
+
 - Blockout selection overlays use depth bias and retain selected highlights alongside hover. Shift-select moves multiple components; face moves default to one brush, with L toggling coplanar movement. Bevel wheel controls curved segments without zooming. Tool hints/menu entries follow component compatibility; the grid and component cues stop outside their tool scope.
 
 - Shape Workspace: vertex dots, dark edges, filled hover highlights, edit-grid tint and an in-viewport shortcut strip; brush-axis constraints with typed distances; H/Alt+H/Shift+H hiding and Shift+O Hollow; fixed Ctrl+Z accidentally toggling Add/Subtract. Hidden brush pieces preserve cutter ownership and duplication.
