@@ -47,11 +47,13 @@ def _uv_map(pts, uvs):
     return None
 
 
-def read_brushes(obj, scale: float, tag0: int = 0, records=None, mesh=None):
+def read_brushes(obj, scale: float, tag0: int = 0, records=None, mesh=None, snap: float = 0.0):
     """The object's loose parts as plane sets in game units: [(sides, convex, raw)], sides [(n, d, tag)], raw a
     Piece of the part's own faces (kept as it is when the part isn't convex); records[tag] = _Side. Uses the mesh
     itself (not modifiers). mesh: read this mesh as if it were the object's (blockcut.py: its shape before the
-    cutters)."""
+    cutters). snap: the corners are put on multiples of this first (game units). A mesh keeps its corners in single
+    precision, in Blender units, so a plane read back is off by up to a hundredth of a unit; the cutting code takes
+    planes that near each other for the same in some places and not in others, and gives slivers."""
     from ..core.csg import Piece
     from ..core.csg import plane_from_points
     from .extract import PAINTED, _loose_parts
@@ -69,6 +71,8 @@ def read_brushes(obj, scale: float, tag0: int = 0, records=None, mesh=None):
             raw = Piece()
             verts = {v for f in part for v in f.verts}
             world = {v: (mw @ v.co) * scale for v in verts}
+            if snap > 0.0:
+                world = {v: Vector([round(k / snap) * snap for k in p]) for v, p in world.items()}
             for f in part:
                 pts = [world[v] for v in f.verts]
                 pl = None

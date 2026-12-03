@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Blockout: fixed a jagged cutter tearing what it cut (a piece shot off to the end of the world). The shapes are now read on exact coordinates before they are cut, and a piece that leaves the brush it came from is never kept.
 - Blockout: the changing tools (move, cut, hollow, bevel, duplicate, extrude) stay on after a change, for the next one. Esc, right mouse or the tool's key again goes back to drawing.
 - Blockout: a **Polygon may have dents** (an L, a star, a jagged hole). It is split into as few convex brushes as it takes, in one object; as a cutter it cuts the whole outline. Only a line crossing the outline is refused (it turns red). A yellow ring marks the first corner: click it to close the outline.
 - **Blockout: shapes per mode; an arch in cutter mode is the opening.** In cutter mode the shapes are 1 Block, 2 Polygon, 3 Arch, 4 Cylinder, and an arch drawn in a wall is the round opening itself. In normal mode they are 1 Block, 2 Polygon, 3 Arch, 4 Stairs, 5 Ramp, 6 Cylinder, 7 Room. Doorway and Window are off the lists for now (walls with an opening already in them are gone: draw a wall, then cut the opening with a Block cutter).

@@ -22,6 +22,7 @@ import numpy as np
 from . import blockgrid
 
 UNCUT = "hl_uncut"            # (on a cut blockout object: the mesh of its shape before the cutters)
+SNAP = 1.0 / 1024.0           # (game units: corners are read on multiples of this, see brushtools.read_brushes)
 
 
 def source(obj):
@@ -51,7 +52,7 @@ def read(obj, upm: float, recs=None):
     """(parts, records) of the object's brushes before the cutters (brushtools.read_brushes)."""
     from .brushtools import CUTTER_TAG, _Side, read_brushes
     recs = recs if recs is not None else {CUTTER_TAG: _Side(obj.active_material, None, False)}
-    return read_brushes(obj, upm, 0, recs, mesh=source(obj))
+    return read_brushes(obj, upm, 0, recs, mesh=source(obj), snap=SNAP)
 
 
 def cutters(context, upm: float) -> list:
@@ -61,7 +62,7 @@ def cutters(context, upm: float) -> list:
     for obj in context.view_layer.objects:
         if not blockgrid.is_cutter(obj):
             continue
-        parts, _recs = read_brushes(obj, upm)
+        parts, _recs = read_brushes(obj, upm, snap=SNAP)
         sets = [[(n, d, CUTTER_TAG) for n, d, _t in sides] for sides, convex, _raw in parts if convex]
         if sets:
             out.append((obj, box(obj), sets))
@@ -77,6 +78,12 @@ def _cut(parts, sets) -> list:
         if whole is None:                              # (no solid to cut, e.g. a flat part)
             out.append(raw)
             continue
+        pts = [q for f in raw.faces for q in f]
+        lo = [min(q[i] for q in pts) - 0.1 for i in range(3)]
+        hi = [max(q[i] for q in pts) + 0.1 for i in range(3)]
+
+        def within(piece) -> bool:                     # (a piece of a brush is inside it: anything else is a fault)
+            return all(lo[i] <= q[i] <= hi[i] for f in piece.faces for q in f for i in range(3))
         now = [whole]
         for cutter in sets:
             left = []
@@ -86,7 +93,7 @@ def _cut(parts, sets) -> list:
                 if csg.intersect(piece.sides, cutter) is None:
                     left.append(piece)
                 else:
-                    left += csg.subtract(piece.sides, cutter)
+                    left += [q for q in csg.subtract(piece.sides, cutter) if q is not None and within(q)]
             now = left
         out += [p for p in now if p is not None]
     return out
@@ -107,7 +114,7 @@ def recut_object(obj, upm: float, every) -> bool:
         src.name = obj.data.name + ".uncut"
         obj[UNCUT] = src
     recs = {CUTTER_TAG: _Side(obj.active_material, None, False)}
-    parts, recs = read_brushes(obj, upm, 0, recs, mesh=src)
+    parts, recs = read_brushes(obj, upm, 0, recs, mesh=src, snap=SNAP)
     if not mine:                                       # (no cutter reaches it any more: whole again)
         write_brushes(obj, [raw for _s, _c, raw in parts], recs, upm)
         del obj[UNCUT]

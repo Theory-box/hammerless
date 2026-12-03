@@ -1152,6 +1152,41 @@ def test_blockout_cutter_is_not_built():
     assert blocks and len(world_solids(blocks)) == 1 + 6, log
 
 
+def test_blockout_jagged_cutter():
+    # a jagged star (seven convex parts) cut through a floor that is not on whole units: every piece stays inside
+    # the floor and what is left is the floor less the star. (The corners read back from a mesh are a hundredth of
+    # a unit off; unsnapped, the cutting code gave a sliver reaching to the end of the world here.)
+    reset_scene()
+    import bmesh
+    from mathutils import Vector
+    from hammerless.blender import blockcut, blockgrid
+    from hammerless.blender.brushtools import read_brushes
+    from hammerless.blender.drawbrush import Drawn, add_shape, frame_for
+    from hammerless.core import blockshapes as bs
+    upm = bpy.context.scene.hammerless.units_per_meter
+    n, u, v = frame_for(Vector((0, 0, 1)))
+    floor = add_shape(bpy.context, Drawn("BLOCK", n, u, v, 0.0107, 8, -552, 680, 0, 8, upm))
+    star = [(272, -352), (304, -400), (376, -368), (424, -408), (424, -360), (480, -328), (424, -304), (456, -264),
+            (392, -264), (352, -224), (320, -288), (280, -272), (288, -336)]
+    assert bs.can_close(star) and len(bs.decompose(star)) > 3
+    cutter = add_shape(bpy.context, Drawn("POLYGON", n, u, v, 8.0107, 0, 0, 0, 0, -56, upm, poly=star))
+    blockgrid.make_cutter(cutter)
+    assert blockcut.recut(bpy.context, upm) == 1
+
+    def volume(me):
+        bm = bmesh.new()
+        bm.from_mesh(me)
+        got = abs(bm.calc_volume(signed=True)) * upm ** 3
+        bm.free()
+        return got
+    want = (672 * 552 - abs(bs._area(star))) * 8
+    parts = read_brushes(floor, upm)[0]
+    assert all(convex for _s, convex, _r in parts), "every piece is convex"
+    lo, hi = blockcut.box(floor)
+    assert min(lo * upm - (8, -552, 0.0107)) > -0.01 and max(hi * upm - (680, 0, 8.0107)) < 0.01, (lo * upm, hi * upm)
+    assert abs(volume(floor.data) - want) < want * 1e-4, (volume(floor.data), want)
+
+
 def test_blockout_shapes_are_brushes():
     # every blockout shape, drawn on the floor: one closed part per convex piece, facing out, where it was drawn,
     # and the map compiler's own check (convex brushes) has nothing to say about any of them
