@@ -139,7 +139,7 @@ steps += [lambda:check(op() is None,'confirmed Move returns to selection'),
           lambda:check(ws.active.owner_name=='A','editing scope remains')]
 
 # Duplicate the selected brush within A, rather than creating another object.
-steps += click(64,32,96)
+steps += key('FOUR') + click(64,32,96)
 steps += [lambda:ev('D','PRESS',*spot(64,32,96),shift=True),lambda:ev('D','RELEASE',*spot(64,32,96),shift=True)]
 steps += [lambda:check(op() is not None and op().tool=='DUP' and op().stage=='EDIT','Shift+D starts selected brush copy')]
 steps += move(64,40,96) + move(64,160,96)

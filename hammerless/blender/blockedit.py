@@ -114,13 +114,13 @@ def edges(pieces, upm: float, only=None, shift=None) -> list:
 
 
 # ---------------------------------------------------------------- the results
-def plan_move(parts, n, d, amount: float):
+def plan_move(parts, n, d, amount: float, indices=None):
     """The side on plane (n, d) moved out by amount (in when negative), in every brush that has it:
     (all pieces, the changed ones), or None when a brush would be pushed away to nothing."""
     from ..core import csg
     out, changed = [], []
-    for sides, convex, raw in parts:
-        if not convex or not any(_match(s, n, d) for s in sides):
+    for index, (sides, convex, raw) in enumerate(parts):
+        if (indices is not None and index not in indices) or not convex or not any(_match(s, n, d) for s in sides):
             out.append(raw)
             continue
         new = [(nn, dd + amount if _match((nn, dd), n, d) else dd, t) for nn, dd, t in sides]
@@ -130,6 +130,53 @@ def plan_move(parts, n, d, amount: float):
         out.append(piece)
         changed.append(piece)
     return (out, changed) if changed else None
+
+
+def plan_selection_move(targets, sub, way, coplanar=False):
+    """Prepare all selected components together, combining shared brush corners."""
+    from collections import defaultdict
+    grouped=defaultdict(list)
+    for target in targets: grouped[target['obj'].name].append(target)
+    plans=[]
+    for group in grouped.values():
+        first=group[0]; parts=first['parts']; out=[raw for _s,_c,raw in parts]
+        if sub=='SIDE':
+            planes={}
+            for item in group:
+                key=tuple(round(v,5) for v in item['n'])+(round(item['d'],4),)
+                entry=planes.setdefault(key,[item['n'],item['d'],set()])
+                entry[2].add(item['index'])
+            from ..core import csg
+            for index,(sides,convex,raw) in enumerate(parts):
+                updates=[(normal,d,normal.dot(way)) for normal,d,indices in planes.values()
+                         if (coplanar or index in indices) and abs(normal.dot(way))>1e-6]
+                moved=[(normal,d,tag) for normal,d,tag in sides]
+                changed=False
+                for side_index,(normal,d,tag) in enumerate(sides):
+                    for n,plane,amount in updates:
+                        if _match((normal,d),n,plane):
+                            moved[side_index]=(normal,d+amount,tag);changed=True;break
+                if changed:
+                    if not convex:return None
+                    piece=csg.intersect(moved,moved)
+                    if piece is None:return None
+                    out[index]=piece
+        elif sub=='BRUSH':
+            for index in {item['index'] for item in group}:
+                result=plan_shift([(raw.sides,True,raw) for raw in out],index,way)
+                if result is None:return None
+                out=result[0]
+        else:
+            vertices=defaultdict(dict)
+            for item in group:
+                for point in item['points']:
+                    vertices[item['index']][tuple(round(v,5) for v in point)]=point
+            for index,points in vertices.items():
+                result=plan_points([(raw.sides,True,raw) for raw in out],index,[(p,p+way) for p in points.values()])
+                if result is None:return None
+                out=result[0]
+        plans.append((first['obj'],out,first['recs'],parts))
+    return plans
 
 
 def plan_cut(parts, plane):
@@ -149,13 +196,13 @@ def plan_cut(parts, plane):
     return (out, changed) if changed else None
 
 
-def plan_hollow(parts, thickness: float):
+def plan_hollow(parts, thickness: float, indices=None):
     """Every brush as walls of that thickness round its inside: (all pieces, the new ones), or None when none is
     thick enough for two walls."""
     from ..core import csg
     out, changed = [], []
-    for sides, convex, raw in parts:
-        if not convex:
+    for index,(sides, convex, raw) in enumerate(parts):
+        if not convex or (indices is not None and index not in indices):
             out.append(raw)
             continue
         inner = [(n, d - thickness, tag) for (n, d, tag) in sides]
@@ -168,21 +215,44 @@ def plan_hollow(parts, thickness: float):
     return (out, changed) if changed else None
 
 
-def plan_bevel(parts, index: int, s1, s2, point, size: float, tag: int):
-    """The edge between sides s1 and s2 of brush number index cut off flat, size back from the edge on both:
-    (all pieces, [the changed one]), or None."""
+def bevel_segment_limit(s1,s2,size):
+    angle=math.acos(max(-1.0,min(1.0,Vector(s1[0]).normalized().dot(Vector(s2[0]).normalized()))))
+    if angle<1e-6 or size<=0:return 1
+    radius=size/math.tan(angle/2)
+    # Source-compatible CSG clips/snaps at .01 game units. Finer planes can
+    # collapse or overlap; keep adjacent arc planes safely beyond that tolerance.
+    return max(1,min(16,int(angle/math.acos(max(-1.0,1-.04/max(radius,1e-8))))))
+
+
+def plan_bevel(parts, index: int, s1, s2, point, size: float, tag: int, segments=1):
+    """Clip an edge to a circular profile; size is the setback on either face.
+
+    One segment is the original flat chamfer. Multiple chord planes approximate
+    the arc tangent to the two original faces, keeping the brush convex.
+    """
     from ..core import csg
-    n1, n2 = Vector(s1[0]), Vector(s2[0])
-    m = n1 + n2
-    across = n2 - n1 * n2.dot(n1)
-    if m.length < 1e-6 or across.length < 1e-6 or size <= 0:
+    n1, n2 = Vector(s1[0]).normalized(), Vector(s2[0]).normalized()
+    dot = max(-1.0, min(1.0, n1.dot(n2)))
+    angle = math.acos(dot)
+    across = n2 - n1 * dot
+    if across.length < 1e-6 or size <= 0 or angle < 1e-6:
         return None
-    m.normalize()
-    q = Vector(point) - across.normalized() * size      # (on side 1, size in from the edge)
-    sides = list(parts[index][0]) + [(tuple(m), m.dot(q), tag)]
+    segments = max(1, min(bevel_segment_limit(s1,s2,size), int(segments)))
+    radius = size / math.tan(angle / 2)
+    q = Vector(point) - across.normalized() * size
+    center = q - n1 * radius
+    tangent = across.normalized()
+    arc = [center + radius * (n1 * math.cos(angle*k/segments)
+           + tangent * math.sin(angle*k/segments)) for k in range(segments+1)]
+    sides = list(parts[index][0])
+    for k in range(segments):
+        half = angle * (k+.5) / segments
+        normal = n1 * math.cos(half) + tangent * math.sin(half)
+        sides.append((tuple(normal), normal.dot(arc[k]), tag))
     piece = csg.intersect(sides, sides)
     if piece is None or not any(s[2] == tag for s in piece.sides):
         return None
+    if abs(piece.volume()) > abs(parts[index][2].volume()) + .01: return None
     out = [raw for _s, _c, raw in parts]
     out[index] = piece
     return out, [piece]
@@ -465,6 +535,8 @@ class EditTools:
         self.edit_text = ""
         self.amount = 0.0
         self.shift = Vector((0.0, 0.0, 0.0))
+        self.bevel_segments = getattr(self, "bevel_segments", 1)
+        self.coplanar = getattr(self, "coplanar", False)
         self.copies = 0                # (Duplicate: how many in between)
         self.good = None               # (Move a corner or edge: the last place it could be)
 
@@ -484,6 +556,9 @@ class EditTools:
 
     def _edit_wheel(self, up: bool) -> bool:
         """The wheel while a copy is being placed: more or fewer copies in between. False: not for this tool."""
+        if self.tool == "BEVEL":
+            self.bevel_segments = max(1, min(16, self.bevel_segments + (1 if up else -1)))
+            return True
         if self.tool != "DUP" or self.stage == "HOVER":
             return False
         self.copies = max(0, min(MAX_COPIES, self.copies + (1 if up else -1)))
@@ -509,7 +584,7 @@ class EditTools:
         return {"MOVE": f"{name} {self.amount:+g}: {ok}   Ctrl: to the level of what the mouse is on",
                 "CUT": f"{name}: click where it ends ({ok}); it goes straight in from the face",
                 "HOLLOW": f"{name}, walls {self.amount:g} thick: {ok}",
-                "BEVEL": f"{name} {self.amount:g}: {ok}",
+                "BEVEL": f"{name} {self.amount:g}, {self.bevel_segments} segments (wheel): {ok}",
                 "DUP": f"{name}, {self.copies} in between (the wheel changes that): {ok}",
                 "EXTRUDE": f"{name} {self.amount:g}: {ok}   Ctrl: to the level of what the mouse is on"}[self.tool]
 
@@ -591,14 +666,20 @@ class EditTools:
         pts = [matrix @ me.vertices[i].co for i in me.polygons[index].vertices] if 0 <= index < len(me.polygons) else []
         tool = self.tool
         if tool == "MOVE" and self.sub == "SIDE":
-            mine = [raw for sides, convex, raw in parts if convex and any(_match(s, n, d) for s in sides)]
+            found = find_piece(parts, n, d, Vector(loc)*upm)
+            if found is None: return
+            hot['index'] = found[0]
+            mine = [raw for i,(sides, convex, raw) in enumerate(parts)
+                    if convex and any(_match(s,n,d) for s in sides)
+                    and (not getattr(self,'workspace_edit','') or self.coplanar or i==found[0])]
             lines = edges(mine, upm, lambda s: _match(s, n, d))
             if not lines:
                 return
         elif tool in ("HOLLOW", "DUP"):
-            if tool == 'DUP' and getattr(self, 'workspace_scope', ''):
+            if tool in ('DUP','HOLLOW') and getattr(self, 'workspace_scope', ''):
                 found = find_piece(parts, n, d, Vector(loc) * upm)
                 if found is None: return
+                hot['index']=found[0]
                 hot['dup_parts'] = [parts[found[0]][2]]
                 lines = edges(hot['dup_parts'], upm)
             else:
@@ -754,6 +835,7 @@ class EditTools:
         ed, upm, tool = self.ed, self.upm, self.tool
         parts = ed["parts"]
         self.plan, self.level_from = None, None
+        self.group_plans=None
         lines = list(ed["lines"])
         still = math.hypot(self.mouse_px[0] - self.hold_px[0], self.mouse_px[1] - self.hold_px[1]) < SNAP_PIXELS
         at = view3d_utils.region_2d_to_location_3d(self.region, self.rv3d, self._mouse(event), ed["loc"])
@@ -764,7 +846,8 @@ class EditTools:
                 self.amount=delta.dot(ed['n']) if delta is not None else 0
             else: self._out(context, event, snap)
             if abs(self.amount) > 1e-6:
-                self.plan = plan_move(parts, ed["n"], ed["d"], self.amount)
+                self.plan = plan_move(parts, ed["n"], ed["d"], self.amount,
+                    None if not getattr(self,"workspace_edit","") or self.coplanar else [ed["index"]])
             self.edit_text = f"{self.amount:+g}" + ("" if self.plan is not None or abs(self.amount) < 1e-6
                                                     else "  (too far)")
         elif tool == "MOVE" and self.sub == "BRUSH":
@@ -781,7 +864,7 @@ class EditTools:
                 self.plan = plan_points(parts, ed["index"], [(q, q + way) for q in ed["points"]])
                 if self.plan is not None:
                     self.good = (self.plan, da, db)
-                elif self.good is not None:            # (it would not be convex there: it stays where it last was)
+                elif self.good is not None and not getattr(self,"constraint_value",""):            # (it would not be convex there: it stays where it last was)
                     self.plan, da, db = self.good
                     stopped = True
             else:
@@ -820,13 +903,25 @@ class EditTools:
             self.edit_text = f"{da:+g}, {db:+g}" + (f"   {self.copies} in between" if self.copies else "   wheel: more")
         elif tool == "HOLLOW":
             self.amount = max(1.0, _snap(far, self.grid, snap)) if not still else float(self.sz.wall_thickness)
-            self.plan = plan_hollow(parts, self.amount)
+            indices=[ed['index']] if getattr(self,'workspace_edit','') and 'index' in ed else None
+            self.plan=plan_hollow(parts,self.amount,indices)
             self.edit_text = f"walls {self.amount:g}" + ("" if self.plan is not None else "  (too thin for that)")
         else:
             self.amount = round(_snap(far, self.grid, snap), 4)
             i, s1, s2 = ed["found"]
-            self.plan = plan_bevel(parts, i, s1, s2, ed["edge"][0], self.amount, CUTTER_TAG + 1)
-            self.edit_text = f"{self.amount:g}" + ("" if self.plan is not None or self.amount <= 0 else "  (too far)")
+            self.plan = plan_bevel(parts, i, s1, s2, ed["edge"][0], self.amount, CUTTER_TAG + 1, self.bevel_segments)
+            self.actual_segments=min(self.bevel_segments,bevel_segment_limit(s1,s2,self.amount))
+            self.edit_text = f"{self.amount:g} | {self.actual_segments} segments" + ("" if self.plan is not None or self.amount <= 0 else "  (too far)")
+        if tool=='MOVE' and getattr(self,'workspace_group',None):
+            delta=(self._axis_delta(context,event,snap) if getattr(self,'constraint_axis',None) else ed['n']*self.amount) if self.sub=='SIDE' else way
+            if delta is None:delta=Vector((0,0,0))
+            if delta.length>1e-6:
+                self.group_plans=plan_selection_move(self.workspace_group,self.sub,delta,self.coplanar)
+                self.plan=([],[]) if self.group_plans else None
+                if self.group_plans:
+                    self.edit_lines=[v for _obj,raws,_recs,_parts in self.group_plans for v in edges(raws,upm)]
+                    return
+            else:self.plan=None
         if self.plan is not None and tool != "DUP":
             only = (lambda s: s[2] == CUTTER_TAG) if tool == "CUT" else None
             lines = (lines if tool == "CUT" else []) + edges(self.plan[1], upm, only)
@@ -841,7 +936,16 @@ class EditTools:
             recs[CUTTER_TAG + 1] = recs.get(ed["found"][1][2], recs[CUTTER_TAG])
         made = []
         try:
-            if tool == 'DUP' and getattr(self, 'workspace_scope', ''):
+            if tool=='MOVE' and getattr(self,'group_plans',None):
+                applied=[]
+                try:
+                    for obj,raws,records,original in self.group_plans:
+                        write(obj,raws,records,self.upm);applied.append((obj,original,records))
+                except Exception:
+                    for obj,original,records in reversed(applied):
+                        write(obj,[raw for _s,_c,raw in original],records,self.upm)
+                    raise
+            elif tool == 'DUP' and getattr(self, 'workspace_scope', ''):
                 from ..core.csg import Piece
                 pieces = [raw for _s, _c, raw in ed['parts']]
                 for off in self.plan:

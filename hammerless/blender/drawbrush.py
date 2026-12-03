@@ -906,6 +906,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         self.made = 0
         self.tool = "DRAW"                         # (or one of blockedit's: MOVE, CUT, HOLLOW, BEVEL, DUP, EXTRUDE)
         self.constraint_axis = None
+        self.area = context.area
         self.workspace_complete = False
         self.tool = self.workspace_edit or self.tool
         self.sub = self.workspace_sub if self.workspace_edit else "SIDE" # (what Move moves: a SIDE, an EDGE, a CORNER)
@@ -1067,6 +1068,11 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         # Any chord cancels a pending Ctrl tap, even when handled by an early return.
         if event.value == 'PRESS' and event.type not in ('LEFT_CTRL','RIGHT_CTRL'):
             self.tap = None
+        if self.workspace_edit and self.tool=='MOVE' and self.sub=='SIDE' and event.type=='L' and event.value=='PRESS' and not (event.ctrl or event.alt or event.oskey):
+            self.coplanar=not self.coplanar
+            if self.stage=='EDIT': self._edit_adjust(context,event,not event.shift)
+            self._status(context)
+            return {'RUNNING_MODAL'}
         if (self.workspace_edit or self.workspace_draw) and event.value == 'PRESS' and event.type in ('X','Y','Z') and not event.ctrl and not event.alt and not event.oskey:
             eligible = self.tool in ('MOVE','DUP','EXTRUDE','CUT') or (self.tool=='DRAW' and self.stage=='LINE')
             if eligible:
@@ -1074,7 +1080,10 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                 axis=AXES[event.type]
                 in_plane=self.tool=='CUT' or self.tool=='DRAW'
                 normal_only=self.tool=='EXTRUDE' or (self.tool=='MOVE' and self.sub=='SIDE')
-                if self.constraint_axis!=event.type and ((in_plane and abs(axis.dot(self.n))>1e-4) or (normal_only and self.ed and abs(axis.dot(self.ed['n']))<1e-4)):
+                normals=[item['n'] for item in getattr(self,'workspace_group',[]) if item] if self.tool=='MOVE' and self.sub=='SIDE' else []
+                if not normals and self.ed:normals=[self.ed['n']]
+                tangent=bool(normals) and all(abs(axis.dot(n))<1e-4 for n in normals)
+                if self.constraint_axis!=event.type and ((in_plane and abs(axis.dot(self.n))>1e-4) or (normal_only and tangent)):
                     self.report({'INFO'}, 'That axis cannot produce a valid change on this face')
                     return {'RUNNING_MODAL'}
                 self.constraint_axis = None if self.constraint_axis==event.type else event.type
@@ -1132,8 +1141,8 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                 return {"RUNNING_MODAL"}
             self._end(context)
             return {"CANCELLED"}                       # (each shape has its undo step already: none added here)
-        if event.type in ("WHEELUPMOUSE", "WHEELDOWNMOUSE") and self.tool != "DRAW" \
-                and self._edit_wheel(event.type == "WHEELUPMOUSE"):
+        if event.type in ("WHEELUPMOUSE", "WHEELDOWNMOUSE", "WHEELINMOUSE", "WHEELOUTMOUSE") and self.tool != "DRAW" \
+                and self._edit_wheel(event.type in ("WHEELUPMOUSE", "WHEELINMOUSE")):
             self._edit(context, event, False, snap)    # (Duplicate: the wheel is how many copies in between)
             self._status(context)
             return {"RUNNING_MODAL"}

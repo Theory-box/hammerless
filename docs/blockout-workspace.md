@@ -38,9 +38,8 @@ cutters; per-object Apply is not implemented.
 The viewport has a compact backed scope/tool badge at bottom-left, shortcuts in
 the status bar, component hover highlighting,
 and an overlay that dims other solid blockouts while editing. Surrounding geometry
-remains available for snapping. The surface grid now has a persistent addon-level handler; it stays visible
-between tools and outside the workspace (the Grid on Blockouts setting still
-controls visibility outside the workspace). A real right-click popup dispatches workspace
+remains available for snapping. The surface grid has an addon-level handler but draws only in the active blockout
+viewport. It stays visible between tools within the workspace and disappears on exit. A real right-click popup dispatches workspace
 actions. Keys are centralized; preferences for rebinding are still future work.
 
 ## Validation
@@ -91,3 +90,27 @@ brush keeps its geometry available for export and preserves local cutter and
 parent ownership. Duplicating/deleting an owner includes its hidden fragments.
 Ctrl shortcuts invalidate the pending Ctrl tap before early-return handlers;
 undo/redo no longer toggles Add/Subtract on Ctrl release.
+
+
+### Selection and bevel polish
+
+Shift-click adds/removes objects or components. Selected fills persist while hovering
+elsewhere. G moves the selected components together. A face move affects only its
+brush by default; L during face movement toggles all coplanar faces in the same
+selected source objects. Copies are independent geometry, not linked instances.
+
+Edit actions follow selection type: E/C on a face, B on an edge, Shift+O and
+Shift+D on a whole brush. Hollow requires a selected brush. Single-component
+operations are hidden for a multiple selection; G and brush hide/isolate support
+multiple selections. Unsupported shortcuts are consumed without invoking Blender.
+
+During bevel, the wheel changes segments (1–16) and never zooms. One segment is a
+flat chamfer. Small bevels cap the actual segments to preserve the existing CSG
+precision; the badge reports the effective count and a size-limit label.
+
+Surface overlays use clip-space depth bias and retain depth testing. Vertex/edge
+markers appear only during component selection, not while drawing or transforming.
+Leaving the tool hides its grid and all its cues; background cutter updates continue.
+
+Next batch (requested, not implemented): make right-click mirror the active tool's
+available shortcut actions, including shape choices while drawing. Keep bottom hints.

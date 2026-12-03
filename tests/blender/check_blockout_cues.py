@@ -145,7 +145,7 @@ steps += [lambda:ev('LEFTMOUSE','PRESS',*spot(64,32,96)),lambda:ev('LEFTMOUSE','
 steps += [lambda:check(abs(max(q.z for q in A())-96)<.05,'G Z moves face along Z')]
 steps += click(64,32,96) + key('G') + key('Z') + key('ONE') + key('SIX') + key('RET')
 steps += [lambda:check(abs(max(q.z for q in A())-112)<.05,'G Z numeric distance confirms with Enter')]
-steps += click(64,32,112) + key('H') + [lambda:check(bpy.data.objects['A'].hide_get(),'H hides selected brush')]
+steps += key('FOUR') + click(64,32,112) + key('H') + [lambda:check(bpy.data.objects['A'].hide_get(),'H hides selected brush')]
 steps += [lambda:ev('H','PRESS',.5,.5,alt=True),lambda:ev('H','RELEASE',.5,.5,alt=True)]
 steps += [lambda:check(not bpy.data.objects['A'].hide_get(),'Alt H reveals brush')]
 # Real press/release chord: less than half a second between Ctrl down and up.

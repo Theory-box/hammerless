@@ -32,9 +32,9 @@ void main()
 {
   guv = uv;
   vec4 at = viewProjectionMatrix * vec4(pos, 1.0);
-  /* a hair off the face, towards the eye, further away the further it is: no flicker against the face itself */
-  vec4 lifted = viewProjectionMatrix * vec4(pos + nrm * (0.001 * max(at.w, 1.0)), 1.0);
-  gl_Position = lifted;
+  /* Clip-space bias avoids grazing-angle fighting without expanding geometry. */
+  at.z -= 0.000002 * at.w;
+  gl_Position = at;
 }
 """
 
@@ -242,8 +242,7 @@ def _shader():
         info.push_constant("FLOAT", "grid")
         info.push_constant("FLOAT", "major")
         info.vertex_in(0, "VEC3", "pos")
-        info.vertex_in(1, "VEC3", "nrm")
-        info.vertex_in(2, "VEC2", "uv")
+        info.vertex_in(1, "VEC2", "uv")
         iface = gpu.types.GPUStageInterfaceInfo("hl_blockgrid_iface")
         iface.smooth("VEC2", "guv")
         info.vertex_out(iface)
@@ -304,7 +303,7 @@ def rebuild(context) -> None:
         if got is None:
             return
         pos, nrm, uvs = got
-        _state["batch"] = batch_for_shader(_shader(), "TRIS", {"pos": pos, "nrm": nrm, "uv": uvs})
+        _state["batch"] = batch_for_shader(_shader(), "TRIS", {"pos": pos, "uv": uvs})
         _state["triangles"] = len(pos) // 3
     except Exception as ex:
         _state["error"] = repr(ex)
@@ -375,13 +374,16 @@ _grid_context = None
 
 
 def draw_persistent():
-    """The surface grid belongs to the addon, not an individual modal tool."""
+    """Draw only in the active blockout viewport; background cutter updates stay independent."""
     global _grid_context
     context=bpy.context
     settings=getattr(context.scene,'hl_blockout',None)
     if settings is None or context.region_data is None: return
-    from . import blockworkspace
-    if not settings.show_grid and blockworkspace.active is None: return
+    from . import blockworkspace, drawbrush
+    workspace=blockworkspace.active
+    tool=drawbrush._draw['op']
+    area=workspace.area if workspace else getattr(tool,'area',None)
+    if area is None or context.area != area: return
     key=(context.scene.as_pointer(),context.view_layer.as_pointer())
     if key != _grid_context:
         _grid_context=key;touch()
