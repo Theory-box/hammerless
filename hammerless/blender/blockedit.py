@@ -8,7 +8,7 @@
     D  duplicate        hover a shape, click, move the copy on the grid, click. The wheel: copies in between
     E  extrude          hover a face, click, pull it out, click: a new brush on that face
 
-After the change the tool goes back to drawing; so do the same key again, Esc and right mouse. Everything is on the grid; Shift is off it; Ctrl takes
+The tool stays on for the next change; the same key again, Esc and right mouse go back to drawing. Everything is on the grid; Shift is off it; Ctrl takes
 the place of what the mouse is on (a level when moving a side, a corner or edge when moving on a face). Only blockout
 objects are changed.
 
@@ -781,5 +781,4 @@ class EditTools:
             bpy.ops.ed.undo_push(message=NAMES[tool])
         except RuntimeError:
             pass
-        self.tool = "DRAW"                                 # (one change, then back to drawing)
-        self._start_over()
+        self._start_over()                                 # (the tool stays on for the next change: Esc leaves it)

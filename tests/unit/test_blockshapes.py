@@ -154,6 +154,30 @@ class Polygon(unittest.TestCase):
         self.assertTrue(bs.can_close(pieces[0].poly))
         self.assertAlmostEqual(max(q[1] for q in pieces[0].poly), 32)
 
+    def test_outline_may_dent_but_not_cross(self):
+        ok = bs.simple_ok
+        self.assertTrue(ok([(0, 0), (64, 0), (64, 64), (48, 32)]))             # (a dent)
+        self.assertFalse(ok([(0, 0), (64, 0), (64, 64), (32, -32)]))           # (across the first line)
+        self.assertFalse(ok([(0, 0), (8, 0), (4, 0)]))                         # (doubling back)
+        self.assertFalse(ok([(0, 0), (8, 0), (8, 8), (4, 0)]))                 # (onto a line)
+        self.assertFalse(bs.can_close([(0, 0), (8, 0), (0, 8), (8, 8)]))       # (the closing line crosses)
+        self.assertTrue(bs.can_close([(0, 0), (64, 0), (64, 64), (48, 32)]))
+
+    def test_decompose(self):
+        ell = [(0, 0), (128, 0), (128, 64), (64, 64), (64, 128), (0, 128)]
+        for pts in (ell, ell[::-1]):
+            parts = bs.decompose(pts)
+            self.assertEqual(len(parts), 2)
+            self.assertTrue(all(bs.convex_ok(q) and bs._area(q) > 0 for q in parts))
+            self.assertAlmostEqual(sum(bs._area(q) for q in parts), 128 * 128 - 64 * 64)
+        self.assertEqual(len(bs.decompose([(0, 0), (8, 0), (8, 8), (0, 8)])), 1)
+        star = [(0, 30), (-7, 10), (-29, 9), (-11, -4), (-18, -24), (0, -12), (18, -24), (11, -4), (29, 9), (7, 10)]
+        parts = bs.decompose(star)
+        self.assertTrue(parts and all(bs.convex_ok(q) for q in parts))
+        self.assertAlmostEqual(sum(bs._area(q) for q in parts), abs(bs._area(star)), places=4)
+        corners = {q for q in star}
+        self.assertTrue(all(q in corners for part in parts for q in part))     # (no new corners: whole sides meet)
+
     def test_close_and_tidy(self):
         self.assertFalse(bs.can_close([(0, 0), (8, 0), (16, 0)]))
         self.assertTrue(bs.can_close([(0, 0), (8, 0), (16, 0), (16, 8)]))

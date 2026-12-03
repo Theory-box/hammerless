@@ -18,7 +18,8 @@ from dataclasses import dataclass
 
 SHAPES = [
     ("BLOCK", "Block", "A box"),
-    ("POLYGON", "Polygon", "Any convex outline, a click per corner, closed on its first corner (one brush)"),
+    ("POLYGON", "Polygon", "Any outline, a click per corner, closed on its first corner. Its lines may not cross; "
+                           "an outline with dents becomes as few convex brushes as it takes"),
     ("DOORWAY", "Doorway", "A wall with a door opening (three brushes)"),
     ("WINDOW", "Window", "A wall with a window opening (four brushes)"),
     ("ARCH", "Arch", "The round top of an opening, as long and tall as you draw it, to put over a doorway of any "
@@ -138,9 +139,107 @@ def convex_ok(pts, eps: float = 1e-4) -> bool:
     return True
 
 
+def _turn(a, b, c) -> float:
+    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+
+def _meet(a, b, c, d, eps: float) -> bool:
+    """Whether the lines a-b and c-d have a point in common (touching counts)."""
+    def within(p, q, r) -> bool:                       # (r, in line with p-q, lies on it)
+        return (min(p[0], q[0]) - eps <= r[0] <= max(p[0], q[0]) + eps
+                and min(p[1], q[1]) - eps <= r[1] <= max(p[1], q[1]) + eps)
+    d1, d2, d3, d4 = _turn(c, d, a), _turn(c, d, b), _turn(a, b, c), _turn(a, b, d)
+    if ((d1 > eps and d2 < -eps) or (d1 < -eps and d2 > eps)) and ((d3 > eps and d4 < -eps) or (d3 < -eps and d4 > eps)):
+        return True
+    return ((abs(d1) <= eps and within(c, d, a)) or (abs(d2) <= eps and within(c, d, b))
+            or (abs(d3) <= eps and within(a, b, c)) or (abs(d4) <= eps and within(a, b, d)))
+
+
+def simple_ok(pts, closed: bool = False, eps: float = 1e-4) -> bool:
+    """Whether these points, in the order drawn (closed: and back to the first), are an outline that does not
+    cross or touch itself: no point twice, no doubling back, no line meeting another. Dents are fine."""
+    n = len(pts)
+    for i in range(n):
+        for j in range(i + 1, n):
+            if max(abs(pts[i][0] - pts[j][0]), abs(pts[i][1] - pts[j][1])) <= eps:
+                return False
+    lines = [(i, i + 1) for i in range(n - 1)] + ([(n - 1, 0)] if closed and n >= 3 else [])
+    for x, (i, j) in enumerate(lines):
+        for k, m in lines[x + 1:]:
+            a, b, c, d = pts[i], pts[j], pts[k], pts[m]
+            if j == k or m == i:                       # (one after the other: straight back is the only fault)
+                p, q, r = (a, b, d) if j == k else (c, d, b)       # (q the corner they share)
+                if abs(_turn(p, q, r)) <= eps and (q[0] - p[0]) * (r[0] - q[0]) + (q[1] - p[1]) * (r[1] - q[1]) < 0:
+                    return False
+            elif _meet(a, b, c, d, eps):
+                return False
+    return True
+
+
 def can_close(pts, eps: float = 1e-4) -> bool:
-    """A convex outline with an area: it can be made a brush."""
-    return len(pts) >= 3 and abs(_area(pts)) > eps and convex_ok(pts, eps)
+    """An outline with an area whose lines do not cross: it can be made brushes (decompose())."""
+    return len(pts) >= 3 and abs(_area(pts)) > eps and simple_ok(pts, True, eps) and decompose(pts, eps) is not None
+
+
+def _convex(poly, eps: float) -> bool:
+    return all(_turn(poly[i - 1], poly[i], poly[(i + 1) % len(poly)]) >= -eps for i in range(len(poly)))
+
+
+def decompose(pts, eps: float = 1e-4):
+    """A closed outline (its lines not crossing) as convex outlines, as few as merging triangles gives: cut into
+    triangles by its ears, then every two with a common side joined while the result stays convex. The pieces meet
+    only along whole sides between corners of the outline. None when it cannot be done (no area)."""
+    poly = tidy(pts, eps)
+    if len(poly) < 3 or abs(_area(poly)) <= eps:
+        return None
+    if _convex(poly, eps):
+        return [poly]
+    left = list(range(len(poly)))
+    tris = []
+    while len(left) > 3:
+        for x in range(len(left)):
+            i, j, k = left[x - 1], left[x], left[(x + 1) % len(left)]
+            a, b, c = poly[i], poly[j], poly[k]
+            if _turn(a, b, c) <= eps:
+                continue
+            if any(m not in (i, j, k) and _turn(a, b, poly[m]) >= -eps and _turn(b, c, poly[m]) >= -eps
+                   and _turn(c, a, poly[m]) >= -eps for m in left):
+                continue
+            tris.append([i, j, k])
+            left.pop(x)
+            break
+        else:
+            return None
+    tris.append(list(left))
+    tris = [t for t in tris if abs(_turn(poly[t[0]], poly[t[1]], poly[t[2]])) > eps]
+    merged = True
+    while merged:
+        merged = False
+        for x in range(len(tris)):
+            for y in range(x + 1, len(tris)):
+                p, q = tris[x], tris[y]
+                both = None
+                for e in range(len(p)):
+                    a, b = p[e], p[(e + 1) % len(p)]
+                    if any(q[f] == b and q[(f + 1) % len(q)] == a for f in range(len(q))):
+                        both = (a, b)
+                        break
+                if both is None:
+                    continue
+                a, b = both
+                pa, qa = p.index(b), q.index(a)
+                one = p[pa:] + p[:pa]                  # (b ... a)
+                two = q[qa:] + q[:qa]                  # (a ... b)
+                new = one + two[1:-1]
+                if _convex([poly[m] for m in new], eps):
+                    tris[x] = new
+                    tris.pop(y)
+                    merged = True
+                    break
+            if merged:
+                break
+    out = [tidy([poly[m] for m in t], eps) for t in tris]
+    return [t for t in out if len(t) >= 3 and abs(_area(t)) > eps] or None
 
 
 def tidy(pts, eps: float = 1e-4) -> list:

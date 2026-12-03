@@ -152,8 +152,9 @@ def triangle():
 steps += key("TWO") + [lambda: check(op().shape == "POLYGON", f"2 is the polygon ({op().shape})")]
 steps += click(0, 0) + stage("POLY", "after the first click corners are clicked") + click(64, 0) + click(64, 64)
 steps += [lambda: check(len(op().poly) == 3, f"three corners ({len(op().poly)})")]
-steps += move(48, 24) + move(48, 32) + [lambda: check(op().bad, "a corner inside the outline is refused (concave)")]
-steps += click(48, 32) + [lambda: check(len(op().poly) == 3 and op().stage == "POLY", "a click there does nothing")]
+steps += move(48, 24) + move(48, 32) + [lambda: check(not op().bad, "a corner that dents the outline is fine")]
+steps += move(32, -24) + move(32, -32) + [lambda: check(op().bad, "a line across the outline is refused")]
+steps += click(32, -32) + [lambda: check(len(op().poly) == 3 and op().stage == "POLY", "a click there does nothing")]
 steps += move(8, 56) + move(0, 64) + [lambda: check(not op().bad, "a corner that keeps it convex is fine"), shot]
 steps += click(0, 64) + [lambda: check(len(op().poly) == 4, "it is taken")]
 steps += key("BACK_SPACE") + [lambda: check(len(op().poly) == 3 and op().stage == "POLY", "Backspace takes a corner back")]
@@ -178,8 +179,26 @@ steps += move(128, 8) + move(128, 0) + [lambda: check(op().closing and not op().
 steps += click(128, 0) + stage("HEIGHT", "a click on the first corner closes it")
 steps += click(160, 32, 64) + [square, remember]
 
+# ---- an L (a dent): two convex brushes in one object
+def ell():
+    from hammerless.blender import blockcut
+    b = new()
+    check(b is not None, "the L is one new object")
+    if b is None:
+        return
+    parts = blockcut.read(b, upm())[0]
+    print("POLY      L:", len(parts), "brushes, volume", round(volume(b)))
+    check(len(parts) == 2 and all(convex for _s, convex, _r in parts), f"two convex brushes ({len(parts)})")
+    check(abs(volume(b) - (128 * 128 - 64 * 64) * 64) < 2.0, f"its size is the L's ({volume(b):.0f})")
+
+
+steps += click(-200, -200) + click(-72, -200) + click(-72, -136) + click(-136, -136) + click(-136, -72) + click(-200, -72)
+steps += [lambda: check(not op().bad and len(op().poly) == 6, "six corners with a dent, not red on the corner just clicked"),
+          lambda: view()[1].tag_redraw(), lambda: None, shot]
+steps += click(-200, -200) + stage("HEIGHT", "it closes") + click(-136, -136, 64) + [ell, remember]
+
 # ---- another shape picked while a polygon is drawn: it starts over
-steps += click(-200, 0) + click(-136, 0) + key("ONE")
+steps += click(-200, 64) + click(-136, 64) + key("ONE")
 steps += [lambda: check(op().stage == "HOVER" and op().shape == "BLOCK", "another shape meanwhile starts over")]
 
 

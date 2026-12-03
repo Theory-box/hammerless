@@ -196,7 +196,7 @@ def raised():
 
 steps += tap() + [lambda: check(op().sticky == "ADD", "a tap again: back to normal")]
 steps += [lambda: check(not cutter().visible_get(), "in normal mode the cutter is not shown, only its hole")]
-steps += key("M") + move(-96, 208, 128) + move(-100, 208, 128)
+steps += key("THREE") + move(-96, 208, 128) + move(-100, 208, 128)
 steps += [lambda: check(op().hot is not None and op().hot["obj"].name == "Wall", "in normal mode the tools see the wall")]
 steps += press(-100, 208, 128) + move(-100, 208, 144) + move(-100, 208, 160) + press(-100, 208, 160) + [raised]
 
@@ -243,7 +243,7 @@ def doorway():                 # (off the keys for now: picked here as the tool 
     op().shape = "DOORWAY"
 
 
-steps += key("THREE") + [lambda: check(op().shape == "ARCH", f"3 in cutter mode is the arch ({op().shape})"), doorway]
+steps += key("ESC") + key("THREE") + [lambda: check(op().shape == "ARCH", f"3 in cutter mode is the arch ({op().shape})"), doorway]
 steps += move(8, 200, 64) + move(0, 200, 64) + [lambda: check(op().preset is not None, "it shows on the wall under the mouse")]
 steps += press(0, 200, 64) + [door, applied]
 steps += tap() + [lambda: check(op().shape == "BLOCK", "back in normal mode a doorway is not a shape: Block")]

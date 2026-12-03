@@ -237,8 +237,12 @@ class Drawn:
             if not self.poly or not bs.can_close(self.poly):
                 return []
             lo = min(0.0, self.h)
-            prism = bs.Prism(2, bs.tidy(self.poly), lo, lo + H)
-            return [([self.u * a + self.v * b + self.n * (self.d0 + c) for a, b, c in prism.points()], prism.faces())]
+            out = []
+            for part in bs.decompose(self.poly) or []:         # (an outline with dents: a brush per convex part)
+                prism = bs.Prism(2, part, lo, lo + H)
+                out.append(([self.u * a + self.v * b + self.n * (self.d0 + c) for a, b, c in prism.points()],
+                            prism.faces()))
+            return out
         out = []
         for p in bs.build(self.shape, L, W, H, self.sz):
             pts = []
@@ -734,8 +738,8 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         self.stage = "HEIGHT"
         self.h = float(self.grid) if self.mode == "ADD" else -float(self.grid)
         self.through = None
-        if self._upright() or self.mode == "CARVE":    # (an arch in a wall, a cutter: through what it is drawn on)
-            deep = -self.sz.wall_thickness if self._upright() else self.h
+        if self._upright() and self.mode != "CARVE":   # (an arch in a wall. A cutter's depth is the user's to set)
+            deep = -self.sz.wall_thickness
             obj = self.hit_obj
             try:
                 if obj is not None and obj.type == "MESH":
@@ -776,7 +780,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
 
     def _poly_move(self, context, event, snap: bool) -> None:
         """The next corner follows the mouse. Near the first corner it is the first corner (a click there closes
-        the outline). self.bad: the corner would make the outline concave, so a click does nothing."""
+        the outline). self.bad: the line to the corner would cross the outline, so a click does nothing."""
         p = self._to_plane(context, event)
         got = self._foot_from(context, event, snap) if event.ctrl else None
         self.level_from = None
@@ -796,14 +800,16 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             self.cand = first
             self.bad = not bs.can_close(self.poly)
         else:
-            self.bad = not bs.convex_ok(self.poly + [self.cand])
+            last = self.poly[-1]                       # (still on the corner just clicked: nothing to add yet)
+            still = max(abs(self.cand[0] - last[0]), abs(self.cand[1] - last[1])) <= 1e-4
+            self.bad = not still and not bs.simple_ok(self.poly + [self.cand])
 
     def _poly_click(self, context) -> None:
         if self.bad or self.cand is None:
-            return                                     # (concave, or nothing to close yet: the click does nothing)
+            return                                     # (crossing, or nothing to close yet: the click does nothing)
         if self.closing:
             self._poly_close(context)
-        else:
+        elif max(abs(self.cand[0] - self.poly[-1][0]), abs(self.cand[1] - self.poly[-1][1])) > 1e-4:
             self.poly.append(self.cand)
 
     def _poly_close(self, context) -> bool:
@@ -966,9 +972,9 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             last = self.poly[-1]
             side = math.hypot(self.cand[0] - last[0], self.cand[1] - last[1]) if self.cand is not None else 0.0
             if self.bad and self.closing:
-                text = f"{what}: it has no area yet, click another corner first"
+                text = f"{what}: it cannot be closed from here (no area yet, or the closing line would cross it)"
             elif self.bad:
-                text = f"{what}: a corner there would make it concave (or cross itself), so it can't go there"
+                text = f"{what}: a line to there would cross the outline, so it can't go there"
             elif self.closing:
                 text = f"{what}, {len(self.poly)} corners: click to close it, then set the height"
             else:
@@ -1493,6 +1499,18 @@ def _draw_text():
         if region is None or rv3d is None:
             return
         scale = bpy.context.preferences.system.ui_scale
+        if op.stage == "POLY" and op.poly:             # (a polygon's first corner: a yellow ring, click it to close)
+            a, b = op.poly[0]
+            xy = view3d_utils.location_3d_to_region_2d(region, rv3d, (op.u * a + op.v * b + op.n * op.d0) / op.upm)
+            if xy is not None:
+                r = (9.0 if op.closing else 6.0) * scale
+                ring = [(xy.x + r * math.cos(math.tau * k / 24), xy.y + r * math.sin(math.tau * k / 24)) for k in range(25)]
+                shader = gpu.shader.from_builtin("UNIFORM_COLOR")
+                gpu.state.line_width_set(3.0 if op.closing else 2.0)
+                shader.bind()
+                shader.uniform_float("color", (1.0, 0.85, 0.2, 1.0))
+                batch_for_shader(shader, "LINE_STRIP", {"pos": ring}).draw(shader)
+                gpu.state.line_width_set(1.0)
         size = 12.0 * scale
         blf.size(0, size)
         blf.enable(0, blf.SHADOW)
