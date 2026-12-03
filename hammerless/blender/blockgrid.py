@@ -17,6 +17,7 @@ same however fine it is, and thins out by itself with distance.
 from __future__ import annotations
 
 import bpy
+from bpy.app.handlers import persistent
 import gpu
 import numpy as np
 from gpu_extras.batch import batch_for_shader
@@ -293,6 +294,8 @@ def triangles(context):
 
 def rebuild(context) -> None:
     """The batch drawn by draw(), from the scene as it is now."""
+    _grid_objects.clear()
+    _grid_objects.update(o.name for o in context.view_layer.objects if is_blockout(o))
     _state["dirty"] = False
     _state["batch"], _state["triangles"] = None, 0
     _state["frames"] = {}
@@ -311,13 +314,20 @@ def dirty() -> bool:
     return _state["dirty"]
 
 
+@persistent
 def touch(*_args) -> None:
     """Something in the scene changed (a depsgraph handler): the batch is made again before it is next needed."""
+    if len(_args) >= 2 and hasattr(_args[1], 'updates'):
+        relevant = any(isinstance(u.id.original, bpy.types.Mesh) or
+            (isinstance(u.id.original, bpy.types.Object) and (is_blockout(u.id.original) or is_cutter(u.id.original)))
+            for u in _args[1].updates)
+        if not relevant and not any(name not in bpy.data.objects for name in _grid_objects): return
     _state["dirty"] = True
     _state["frames"] = {}
 
 
 def watch(on: bool) -> None:
+    on = on or _persistent_grid
     handlers = bpy.app.handlers.depsgraph_update_post
     if on and touch not in handlers:
         handlers.append(touch)
@@ -354,3 +364,42 @@ def draw(upm: float, grid: float) -> None:
         gpu.state.blend_set("NONE")
         gpu.state.depth_mask_set(True)
         gpu.state.depth_test_set("NONE")
+
+
+_grid_objects = set()
+_persistent_grid = False
+_grid_handler = None
+_grid_context = None
+
+
+def draw_persistent():
+    """The surface grid belongs to the addon, not an individual modal tool."""
+    global _grid_context
+    context=bpy.context
+    settings=getattr(context.scene,'hl_blockout',None)
+    if settings is None or context.region_data is None: return
+    from . import blockworkspace
+    if not settings.show_grid and blockworkspace.active is None: return
+    key=(context.scene.as_pointer(),context.view_layer.as_pointer())
+    if key != _grid_context:
+        _grid_context=key;touch()
+    if dirty(): rebuild(context)
+    draw(context.scene.hammerless.units_per_meter,settings.grid)
+
+
+def register():
+    global _persistent_grid, _grid_handler
+    _persistent_grid=True
+    watch(True)
+    if _grid_handler is None:
+        _grid_handler=bpy.types.SpaceView3D.draw_handler_add(draw_persistent,(),'WINDOW','POST_VIEW')
+
+
+def unregister():
+    global _persistent_grid, _grid_handler, _grid_context
+    _persistent_grid=False
+    if _grid_handler is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(_grid_handler,'WINDOW');_grid_handler=None
+    _grid_context=None
+    _grid_objects.clear()
+    watch(False)

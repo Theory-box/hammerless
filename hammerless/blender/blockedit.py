@@ -552,7 +552,9 @@ class EditTools:
         self._edit_reset()
         origin, direction = self._ray(context, event)
         dg = context.evaluated_depsgraph_get()
-        hit, loc, normal, index, obj, matrix = blockgrid.cast(context, dg, origin, direction, self._kind(), self._mine)
+        forced = getattr(self, 'workspace_pick', None)
+        self.workspace_pick = None
+        hit, loc, normal, index, obj, matrix = forced or blockgrid.cast(context, dg, origin, direction, self._kind(), self._mine)
         if not hit or not self._mine(obj):
             if hit and obj is not None:
                 self.edit_text = "not a blockout object"
@@ -606,6 +608,9 @@ class EditTools:
                      for q in (found[2][i], found[2][(i + 1) % len(found[2])])]
         else:                                              # (an edge or a corner of the face, the nearest the mouse)
             edge, corner = self._near(event, pts, loc)
+            saved = getattr(self, 'workspace_points', None) if forced else None
+            if saved and len(saved) == 1: corner = (0, Vector(saved[0]))
+            elif saved and len(saved) == 2: edge = (0, Vector(saved[0]), Vector(saved[1]))
             if tool == "MOVE" and self.sub == "CORNER":
                 if corner is None or corner[0] > SNAP_PIXELS * 3:
                     self.edit_text = "nearer a corner"

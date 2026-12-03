@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Shape Workspace polish: stable addon-level surface grid, isolated component selection, direct component dragging, backed mode badge with separate status-bar hints, and custom grid-aware G/R/S transforms with numeric/axis constraints, surface snapping and cancellable previews.
+
 - Experimental Shape Workspace: selection-first G/R/S and Shift+D, continuous D drawing, scoped Tab editing, local/global cutters, component hover cues, outside-object dimming, and a right-click action menu. Available separately from the existing drawing tools.
 
 - Blockout cutters now follow ordinary Blender transforms and deletion, including deleting the final cutter. Build/export flush pending cuts before reading the map.

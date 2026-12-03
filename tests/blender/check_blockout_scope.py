@@ -52,6 +52,7 @@ def run():
         path=os.path.join(tmp,'scope.blend')
         bpy.ops.wm.save_as_mainfile(filepath=path)
         bpy.ops.wm.open_mainfile(filepath=path)
+        assert blockgrid.touch in bpy.app.handlers.depsgraph_update_post, "grid watcher survives loading"
         blockcut.sync(bpy.context)
         target=bpy.data.objects['owner.001']
         assert len(blockcut.local_cutters(bpy.context,target))==1

@@ -355,6 +355,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                       "Ctrl: snap to the brush under the mouse; Shift: off the grid; Alt+click a face: draw on its grid (Alt+click empty space: back to normal); Ctrl / Shift / Alt + right click: delete / hide a brush / show all; "
                       "right mouse: drop the shape; Esc: leave the tool")
     bl_options = {"REGISTER", "UNDO"}
+    workspace_drag: bpy.props.BoolProperty(default=False, options={"SKIP_SAVE"})
     workspace_scope: bpy.props.StringProperty(options={"SKIP_SAVE"})
     workspace_edit: bpy.props.StringProperty(options={"SKIP_SAVE"})
     workspace_sub: bpy.props.StringProperty(default="SIDE", options={"SKIP_SAVE"})
@@ -961,7 +962,8 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         if self.workspace_draw or self.workspace_edit:
             scope = 'EDIT ' + self.workspace_scope if self.workspace_scope else 'SHAPE'
             description = self._edit_status() if self.workspace_edit else f'DRAW {self.shape} · {self.stage} · 1–7 shape · Ctrl Add/Subtract'
-            context.area.header_text_set(f'{scope} | {description} | Esc cancel / return to selection')
+            context.area.header_text_set(None)
+            context.workspace.status_text_set(f'{scope} | {description} | Esc cancel / return to selection')
             context.area.tag_redraw()
             return
         if context.area is None:
@@ -1028,6 +1030,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
 
     def _end(self, context):
         _draw["op"] = None
+        if self.workspace_draw or self.workspace_edit: context.workspace.status_text_set(None)
         if (self.workspace_draw or self.workspace_edit) and blockworkspace.active is not None:
             blockworkspace.active.visibility(context)
         else:
@@ -1036,7 +1039,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             if _draw[key] is not None:
                 bpy.types.SpaceView3D.draw_handler_remove(_draw[key], "WINDOW")
                 _draw[key] = None
-        blockgrid.watch(False)
+        blockgrid.watch(blockworkspace.active is not None)
         if context.area is not None:
             context.area.header_text_set(None)
             context.area.tag_redraw()
@@ -1058,11 +1061,19 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             return {"CANCELLED"}
 
     def _modal(self, context, event):
+        if (self.workspace_draw or self.workspace_edit) and context.mode != 'OBJECT':
+            self._end(context)
+            return {'CANCELLED'}
         snap = not event.shift                     # (Shift: off the grid)
         self.mouse_px = (event.mouse_x, event.mouse_y)
         if context.area is None:                       # (its view was closed)
             self._end(context)
             return {"CANCELLED"}
+        if self.workspace_drag and self.stage == 'EDIT' and event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
+            self._edit_adjust(context, event, not event.shift)
+            if self.plan is not None: self._edit_apply(context)
+            else: self.workspace_complete = True
+            return {'RUNNING_MODAL'}
         if self.workspace_edit and event.value == 'PRESS' and event.type in ('ESC', 'RIGHTMOUSE'):
             self._end(context)
             return {'CANCELLED'}
@@ -1167,13 +1178,13 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                 keys = self._shapes()
                 at = keys.index(self.shape) if self.shape in keys else 0
                 self._shape_to(keys[(at + (-1 if event.shift else 1)) % len(keys)])
-            elif event.type == "O" and self.settings is not None:
+            elif event.type == "O" and self.settings is not None and blockworkspace.active is None:
                 self.settings.show_grid = not self.settings.show_grid
                 blockgrid.touch()
             elif event.type == "F":
                 self.flip = not self.flip
         self.sz = sizes(context.scene)                 # (a size changed in the panel shows at once)
-        if self.settings is not None and self.settings.show_grid and blockgrid.dirty():
+        if self.settings is not None and (self.settings.show_grid or blockworkspace.active is not None) and blockgrid.dirty():
             blockgrid.rebuild(context)                 # (the grid follows what was drawn, carved, moved, undone)
         if self.tool != "DRAW":                        # (changing a shape already there: blockedit.py)
             self.mode = self.sticky
@@ -1402,6 +1413,10 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                     me = obj.data; bpy.data.objects.remove(obj, do_unlink=True)
                     if me.users == 0: bpy.data.meshes.remove(me)
                     raise
+                if self.workspace_scope:
+                    obj.select_set(False)
+                    target.select_set(True)
+                    context.view_layer.objects.active = target
                 self.made += 1
                 self.report({"INFO"}, f"Cutter {drawn.size_text()}: it cuts {n} blockout object{'s' if n != 1 else ''}"
                             if n else f"Cutter {drawn.size_text()}: it reaches no blockout object yet")
@@ -1506,8 +1521,6 @@ def _draw_overlay():
     if op is None:
         return
     try:
-        if op.settings is not None and op.settings.show_grid:
-            blockgrid.draw(op.upm, op.grid)
         shader = gpu.shader.from_builtin("UNIFORM_COLOR")
         colour = (1.0, 0.35, 0.25, 1.0) if op.mode == "CARVE" else (0.3, 1.0, 0.45, 1.0)
         if op.stage == "POLY" and op.bad:              # (a corner there is not allowed: the outline goes red)
@@ -1664,7 +1677,10 @@ class HL_PT_blockout(bpy.types.Panel):
         row = layout.row(align=True)
         row.prop(s, "show_ruler", toggle=True)
         row.prop(s, "snap_guides", toggle=True)
-        layout.prop(s, "show_grid", toggle=True, text="Grid on Blockouts (O)", icon="MESH_GRID")
+        if blockworkspace.active is None:
+            layout.prop(s, "show_grid", toggle=True, text="Grid on Blockouts (O)", icon="MESH_GRID")
+        else:
+            layout.label(text="Grid stays on in the workspace", icon="MESH_GRID")
         row = layout.row(align=True)
         row.operator("hammerless.blockout_mark", text="Mark as Blockout").on = True
         row.operator("hammerless.blockout_mark", text="Unmark").on = False
@@ -1731,15 +1747,15 @@ CLASSES += blockworkspace.CLASSES
 def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
-    blockworkspace.HL_OT_shape_duplicate_move.define('HAMMERLESS_OT_shape_duplicate')
-    blockworkspace.HL_OT_shape_duplicate_move.define('TRANSFORM_OT_translate')
     bpy.types.Scene.hl_blockout = bpy.props.PointerProperty(type=HL_BlockoutSettings)
     blockcut.register()
+    blockgrid.register()
 
 
 def unregister():
     if blockworkspace.active is not None:
         blockworkspace.active.finish(bpy.context)
+    blockgrid.unregister()
     blockcut.unregister()
     for key in ("handler", "text"):
         if _draw[key] is not None:

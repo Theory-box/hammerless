@@ -5,12 +5,20 @@ Entry point: Hammerless > Blockout > Shape Workspace (Experimental).
 
 ## Interaction
 
-Selection is the default. G/R/S move, rotate and scale whole shapes. Shift+D
+Selection is the default. G/R/S use Hammerless transforms to move, rotate and scale whole shapes.
+They show a green wire preview and only change geometry when confirmed. X/Y/Z
+constrain the axis; typed values use Source units, degrees, or scale factors.
+Movement uses the grid; rotation snaps to 15 degrees; scale snaps the resulting
+bounds to the grid. Shift disables snapping. Ctrl while moving snaps the group
+center to a surface or nearby face vertex. Enter/click confirms; Esc cancels.
+Unconstrained movement uses the XY plane and rotation uses world Z. Shift+D
 copies the selected shapes and their local cutters. D enters continuous drawing;
 Esc cancels an unfinished gesture, then leaves drawing for selection.
 
 Tab enters or leaves one editing scope. 1/2/3/4 select vertex/edge/face/whole-brush
-selection types. Click a component, then G/E/B for move/extrude/bevel. C cuts,
+selection types. Click a component, then G/E/B for move/extrude/bevel. Components can also be
+pressed and dragged directly; release confirms. Edit-scope clicks do not change
+Blender object selection, and viewport input is consumed by the workspace. C cuts,
 H hollows, and Shift+D duplicates a picked brush inside the current object.
 Operations return to selection after confirmation. X deletes a whole brush in
 Edit Mode, not an individual vertex/edge. R/S remain whole-object operations.
@@ -27,9 +35,12 @@ adds geometry to the cutter. There are no nested cutters. Local cutters can also
 be edited through their owner's Subtract scope. Apply Cutters still applies all
 cutters; per-object Apply is not implemented.
 
-The viewport has a persistent scope/tool badge, component hover highlighting,
+The viewport has a compact backed scope/tool badge at bottom-left, shortcuts in
+the status bar, component hover highlighting,
 and an overlay that dims other solid blockouts while editing. Surrounding geometry
-remains available for snapping. A real right-click popup dispatches workspace
+remains available for snapping. The surface grid now has a persistent addon-level handler; it stays visible
+between tools and outside the workspace (the Grid on Blockouts setting still
+controls visibility outside the workspace). A real right-click popup dispatches workspace
 actions. Keys are centralized; preferences for rebinding are still future work.
 
 ## Validation
@@ -52,3 +63,9 @@ geometry still cannot edit a cut-created face directly; switch to its cutter.
 
 Existing old/new bounds filtering limits recuts but scans objects to find targets.
 A spatial index remains a profiling-driven optimization, not an established win.
+
+Additional regression checks cover face/vertex/edge dragging, object-selection isolation,
+grid lifetime, custom transform numeric input, preview cancellation, constrained matrices,
+parented cutters, duplication and undo/redo. The badge placement was inspected in a
+Blender screenshot. Large-map performance and all possible shortcut customizations
+have not been exhaustively tested.
