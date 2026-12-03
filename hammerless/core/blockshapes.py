@@ -34,7 +34,8 @@ NAMES.update({"WALL": "Wall", "FLOOR": "Floor", "ARCHHOLE": "Arch"})
 # what the blockout tool draws (its keys 1, 2, 3...) and, in cutter mode, what it cuts: there a doorway and a window
 # are holes of the Sizes' door and window, an arch the round hole itself (ARCHHOLE) and not the solid over it
 DRAWN = ("BLOCK", "POLYGON", "ARCH", "STAIRS", "RAMP", "CYLINDER", "ROOM")
-CUTTERS = ("BLOCK", "POLYGON", "DOORWAY", "WINDOW", "ARCH", "CYLINDER")
+# (DOORWAY and WINDOW cutters are built, drawbrush._opening, but off the list until where they go is settled)
+CUTTERS = ("BLOCK", "POLYGON", "ARCH", "CYLINDER")
 # shapes that run along the drag (the rest fill the dragged rectangle)
 DIRECTED = ("WALL", "DOORWAY", "WINDOW", "ARCH", "ARCHHOLE", "STAIRS", "RAMP")
 # of those, the ones whose width is Wall Thickness (not the rectangle's other side)

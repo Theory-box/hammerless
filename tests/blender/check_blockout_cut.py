@@ -215,7 +215,7 @@ steps += tap() + [lambda: check(cutter().visible_get(), "in cutter mode it shows
                   lambda: ev("LEFT_CTRL", "RELEASE", *spot(64, 200, 64)),
                   lambda: check(op().sticky == "CARVE", "Ctrl held for a click is not a tap"), whole]
 
-# ---- 3 in cutter mode: a doorway. It shows on the wall under the mouse; one click puts a door-sized hole through
+# ---- a doorway cutter (not on the keys for now). It shows on the wall under the mouse; one click puts a door-sized hole through
 DOOR = 56 * 104 * 16
 
 
@@ -239,7 +239,11 @@ def applied():
     check(abs(volume(wall()) - (256 * 16 * 160 - DOOR)) < 2.0, "and the doorway stays for good")
 
 
-steps += key("THREE") + [lambda: check(op().shape == "DOORWAY", f"3 in cutter mode is the doorway ({op().shape})")]
+def doorway():                 # (off the keys for now: picked here as the tool would)
+    op().shape = "DOORWAY"
+
+
+steps += key("THREE") + [lambda: check(op().shape == "ARCH", f"3 in cutter mode is the arch ({op().shape})"), doorway]
 steps += move(8, 200, 64) + move(0, 200, 64) + [lambda: check(op().preset is not None, "it shows on the wall under the mouse")]
 steps += press(0, 200, 64) + [door, applied]
 steps += tap() + [lambda: check(op().shape == "BLOCK", "back in normal mode a doorway is not a shape: Block")]
