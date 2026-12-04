@@ -163,6 +163,15 @@ class HL_OT_shape_action(bpy.types.Operator):
     action: bpy.props.StringProperty()
     def execute(self, context):
         if active is None: return {'CANCELLED'}
+        if self.action=='SELECT':
+            from . import drawbrush
+            child=drawbrush._draw['op']
+            if child is not None:
+                child.menu_action='EXIT'
+            elif active.transform is not None:
+                active.transform=None
+                active.status()
+            return {'FINISHED'}
         active.pending = self.action
         return {'FINISHED'}
 

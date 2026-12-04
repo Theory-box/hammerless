@@ -1819,59 +1819,113 @@ class HL_PT_blockout(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         s = context.scene.hl_blockout
-        layout.operator("hammerless.shape_workspace", icon="RESTRICT_SELECT_OFF")
-        layout.label(text="Drawing shortcuts (D to draw)")
-        grid = layout.grid_flow(row_major=True, columns=2, even_columns=True, even_rows=True, align=True)
-        for i, key in enumerate(bs.DRAWN):
-            grid.label(text=f"{i + 1}  {bs.NAMES[key]}")
-        layout.label(text="Cutters (tap Ctrl in the tool)", icon="MOD_BOOLEAN")
-        grid = layout.grid_flow(row_major=True, columns=2, even_columns=True, even_rows=True, align=True)
-        for i, key in enumerate(bs.CUTTERS):
-            grid.label(text=f"{i + 1}  {bs.NAMES[key]}")
-        layout.operator("hammerless.blockout_apply", icon="CHECKMARK")
-        conflicts = [o.name for o in context.view_layer.objects if o.get(blockcut.CONFLICT)]
-        if conflicts:
-            box = layout.box()
-            box.label(text='Edited results preserved; cuts paused', icon='ERROR')
-            for name in conflicts[:4]: box.label(text=name)
-            box.label(text='Apply Cutters to keep the visible edits')
-        if blockcut.last_error:
-            layout.label(text=blockcut.last_error, icon='ERROR')
-        col = layout.column(align=True)
-        col.scale_y = 0.8
-        col.label(text="Click, move, click; then the height, click", icon="INFO")
-        col.label(text="Click, click: a line at any angle")
-        col.label(text="Then its width, then its height")
-        col.label(text="Arch on a wall: its top edge, down, through")
-        col.label(text="D draw; Tab object / edit scope")
-        col.label(text="G move, R rotate, S scale")
-        col.label(text="Shift+D duplicate; X delete")
-        col.label(text="H hide, Shift+H isolate, Alt+H reveal")
-        col.label(text="Edit: 1 vertex, 2 edge, 3 face, 4 brush")
-        col.label(text="Edit: C cut, E extrude, B bevel")
-        col.label(text="Edit: P inset face, Shift+O hollow brush")
-        col.label(text="Drawing: numbers change shape, F flip")
-        col.label(text="Alt+click a face: draw on its grid")
-        col.label(text="Alt+click empty space: reset drawing grid")
-        col.label(text="Tap Ctrl: cutters (holes that stay editable)")
-        col.label(text="Ctrl after it: snap to the brush you point at")
-        col.label(text="Shift: off the grid")
-        row = layout.row(align=True)
-        row.prop(s, "grid")
-        row.prop(s, "keep_drawing", text="", icon="FILE_REFRESH")
-        row = layout.row(align=True)
-        row.prop(s, "show_ruler", toggle=True)
-        row.prop(s, "snap_guides", toggle=True)
-        if blockworkspace.active is None:
-            layout.prop(s, "show_grid", toggle=True, text="Grid on Blockouts (O)", icon="MESH_GRID")
+        entry=layout.row()
+        entry.enabled=blockworkspace.active is None
+        entry.operator("hammerless.shape_workspace", icon="RESTRICT_SELECT_OFF")
+        workspace = blockworkspace.active
+        local = workspace is not None and workspace.area == context.area
+        op = _draw['op'] if local else None
+        transforming = local and workspace.transform is not None
+        busy = op is not None or transforming
+        if workspace is not None and not local:
+            layout.label(text="Workspace active in another viewport", icon="INFO")
+            return
+        if not local:
+            layout.label(text="Start here to select, draw and edit shapes", icon="INFO")
         else:
+            owner = workspace.owner()
+            modes=layout.row(align=True)
+            select=modes.row(align=True)
+            select.enabled=busy
+            select.operator('hammerless.shape_action',text='Select / Cancel' if busy else 'Select',icon='RESTRICT_SELECT_OFF',depress=not busy).action='SELECT'
+            draw=modes.row(align=True)
+            draw.enabled=not busy
+            draw.operator('hammerless.shape_action',text='Draw (D)',icon='GREASEPENCIL',depress=bool(op and op.tool=='DRAW')).action='DRAW'
+            box = layout.box()
+            box.label(text=("Edit: " + owner.name) if owner else "Object mode")
+            box.label(text="Subtract / Cutters" if workspace.subtract else "Add / Solids")
+            if not busy:
+                count = len(workspace.selections) if owner else sum(workspace.accepts(o) for o in context.selected_objects)
+                component = {"CORNER":"Vertex", "EDGE":"Edge", "SIDE":"Face", "BRUSH":"Brush"}.get(workspace.component, "")
+                box.label(text=f"Select {component if owner else 'objects'} | {count} selected")
+                for hint in blockworkspace.selection_hint().split(' | '):
+                    if hint=='D Draw': continue
+                    if hint=='1 Vertex  2 Edge  3 Face  4 Brush':
+                        box.label(text='1 Vertex / 2 Edge')
+                        box.label(text='3 Face / 4 Brush')
+                        continue
+                    box.label(text=hint.replace('Ctrl Add/Sub', 'Tap Ctrl: Add / Subtract'))
+                box.label(text="Right-click: available actions")
+                box.label(text="Esc: leave workspace")
+            elif transforming:
+                transform = workspace.transform
+                box.label(text=transform.error or transform.label)
+                for hint in ("X / Y / Z: constrain axis", "Type a value", "Enter / Click: confirm", "Esc: cancel"):
+                    box.label(text=hint)
+                if transform.kind=='MOVE': box.label(text="Hold Ctrl: surface snap")
+                box.label(text="Hold Shift: off grid")
+            elif op.tool=='DRAW':
+                box.label(text="Draw: " + bs.NAMES[op.shape])
+                stages={"HOVER":"Click: start shape", "LINE":"Click: set length", "WIDTH":"Click: set width", "HEIGHT":"Click: confirm height", "POLY":"Click: next corner; Enter: close"}
+                if op._upright():
+                    stages.update(LINE="Click: set top edge", WIDTH="Click: set opening height", HEIGHT="Click: confirm depth")
+                box.label(text=stages.get(op.stage,op.stage))
+                grid=box.grid_flow(row_major=True, columns=2, even_columns=True, align=True)
+                for i,key in enumerate(op._shapes()): grid.label(text=f"{i+1}  {bs.NAMES[key]}")
+                if op.stage!='HOVER': box.label(text="Changing shape restarts the drawing")
+                if any(action=='TOGGLE' for _,action in tool_menu_actions(op)): box.label(text="Tap Ctrl: Add / Subtract")
+                box.label(text="Hold Ctrl: snap; Shift: off grid")
+                if op.shape in bs.DIRECTED: box.label(text="F: flip direction")
+                if op.stage=='HOVER':
+                    box.label(text="Alt+click face: align grid")
+                    box.label(text="Alt+click empty space: reset grid")
+                box.label(text="Esc: stop drawing" if op.stage=='HOVER' else "Esc: cancel current shape")
+            else:
+                box.label(text=blockedit.NAMES.get(op.tool,op.tool))
+                if op.edit_text: box.label(text=op.edit_text)
+                for title,action in tool_menu_actions(op):
+                    if action=='EXIT': title="Esc: return to selection"
+                    elif action=='CONFIRM': title="Enter / Click: confirm"
+                    box.label(text=title)
+                if op.tool=='INSET': box.label(text="Type border width")
+                elif op.tool in ('MOVE','DUP','EXTRUDE'): box.label(text="Hold Ctrl: snap")
+                box.label(text="Hold Shift: off grid")
+            layout.prop(s,"grid")
+            if op and op.tool=='DRAW':
+                layout.prop(s,"show_ruler",toggle=True)
+                layout.prop(s,"snap_guides",toggle=True)
             layout.label(text="Grid stays on in the workspace", icon="MESH_GRID")
-        row = layout.row(align=True)
-        row.operator("hammerless.blockout_mark", text="Mark as Blockout").on = True
-        row.operator("hammerless.blockout_mark", text="Unmark").on = False
-        row = layout.row(align=True)
-        row.operator("hammerless.blockout_player", text="Player", icon="USER").crouched = False
-        row.operator("hammerless.blockout_player", text="Crouched").crouched = True
+        # Scene utilities must not mutate geometry under an active preview.
+        if not busy:
+            if any(blockgrid.is_cutter(o) for o in context.view_layer.objects):
+                layout.operator("hammerless.blockout_apply", icon="CHECKMARK")
+            row=layout.row(align=True)
+            row.enabled=not local or workspace.owner() is None
+            row.operator("hammerless.blockout_mark",text="Mark as Blockout").on=True
+            row.operator("hammerless.blockout_mark",text="Unmark").on=False
+            row=layout.row(align=True)
+            row.operator("hammerless.blockout_player",text="Player",icon="USER").crouched=False
+            row.operator("hammerless.blockout_player",text="Crouched").crouched=True
+        conflicts=[o.name for o in context.view_layer.objects if o.get(blockcut.CONFLICT)]
+        if conflicts:
+            box=layout.box();box.label(text="Edited results preserved; cuts paused",icon="ERROR")
+            for name in conflicts[:4]: box.label(text=name)
+            box.label(text="Apply Cutters to keep the visible edits")
+        if blockcut.last_error: layout.label(text=blockcut.last_error,icon="ERROR")
+
+
+
+def shape_panel_settings(op):
+    settings = {
+        'ARCH': ('wall_thickness','arch_segments','arch_crown'),
+        'STAIRS': ('step_rise',),
+        'CYLINDER': ('cylinder_sides',),
+        'ROOM': ('wall_thickness','floor_thickness'),
+    }.get(op.shape, ())
+    if op.shape=='ARCH':
+        settings=tuple(key for key in settings if not (key=='arch_crown' and op.sticky=='CARVE')
+                       and not (key=='wall_thickness' and op._upright()))
+    return settings
 
 
 class HL_PT_blockout_sizes(bpy.types.Panel):
@@ -1882,25 +1936,18 @@ class HL_PT_blockout_sizes(bpy.types.Panel):
     bl_parent_id = "HL_PT_blockout"
     bl_options = {"DEFAULT_CLOSED"}
 
+    @classmethod
+    def poll(cls, context):
+        op=_draw['op']
+        return bool(blockworkspace.active and blockworkspace.active.area==context.area and op and op.tool=='DRAW' and shape_panel_settings(op))
+
     def draw(self, context):
-        s = context.scene.hl_blockout
-        col = self.layout.column(align=True)
-        col.use_property_split = True
-        col.use_property_decorate = False
-        for key in ("wall_thickness", "floor_thickness"):
-            col.prop(s, key)
-        col.separator()
-        for key in ("door_width", "door_height"):
-            col.prop(s, key)
-        col.separator()
-        for key in ("arch_segments", "arch_crown"):
-            col.prop(s, key)
-        col.separator()
-        for key in ("window_width", "window_height", "window_sill"):
-            col.prop(s, key)
-        col.separator()
-        col.prop(s, "step_rise")
-        col.prop(s, "cylinder_sides")
+        s=context.scene.hl_blockout
+        col=self.layout.column(align=True)
+        col.use_property_split=True
+        col.use_property_decorate=False
+        for key in shape_panel_settings(_draw['op']): col.prop(s,key)
+
 
 
 class HL_PT_blockout_player(bpy.types.Panel):
@@ -1910,6 +1957,11 @@ class HL_PT_blockout_player(bpy.types.Panel):
     bl_label = "Player"
     bl_parent_id = "HL_PT_blockout"
     bl_options = {"DEFAULT_CLOSED"}
+
+    @classmethod
+    def poll(cls, context):
+        workspace=blockworkspace.active
+        return workspace is None or (workspace.area==context.area and _draw['op'] is None and workspace.transform is None)
 
     def draw(self, context):
         s = context.scene.hl_blockout
