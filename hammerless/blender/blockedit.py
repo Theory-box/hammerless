@@ -238,12 +238,12 @@ def plan_selection_hollow(targets, thickness):
     return plans
 
 
-def plan_cut(parts, plane):
+def plan_cut(parts, plane, indices=None):
     """Every brush the plane passes through, in two: (all pieces, the new ones), or None when it cuts nothing."""
     from ..core import csg
     out, changed = [], []
-    for sides, convex, raw in parts:
-        if not convex:
+    for index, (sides, convex, raw) in enumerate(parts):
+        if not convex or (indices is not None and index not in indices):
             out.append(raw)
             continue
         front, back = csg.clip(sides, plane)
@@ -793,6 +793,13 @@ class EditTools:
             else:
                 lines = edges([raw for _s, _c, raw in parts], upm)
         elif tool == "CUT":
+            found = find_piece(parts, n, d, Vector(loc)*upm)
+            brush_index = found[0] if found is not None else next((i for i,(sides,convex,_raw) in enumerate(parts)
+                if convex and _inside(sides,Vector(loc)*upm)),None)
+            if brush_index is None:
+                self.edit_text='No editable source brush at this point'
+                return
+            hot['index']=brush_index
             a, b = self._face_frame(context, event, obj, index, normal, loc, snap)
             self.marker = (self.u * a + self.v * b + self.n * self.d0) / upm
             hot["a"], hot["b"] = a, b
@@ -1012,7 +1019,8 @@ class EditTools:
             self.amount = way.length
             if way.length > 1e-6:
                 m = self.n.cross(way).normalized()
-                self.plan = plan_cut(parts, (tuple(m), m.dot(first), CUTTER_TAG))
+                indices=None if getattr(self,'cut_all',False) else [ed['index']]
+                self.plan = plan_cut(parts, (tuple(m), m.dot(first), CUTTER_TAG), indices)
             self.edit_text = f"{way.length:g}" if way.length > 1e-6 else ""
         elif tool == "DUP":
             way, da, db = self._across(context, event, snap, relative=True)

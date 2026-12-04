@@ -208,6 +208,7 @@ def draw_badge():
     tool = 'PREVIEW '+active.transform.label if active.transform else op.tool if op else 'SELECT'
     if op and getattr(op,'constraint_axis',None): tool += ' ['+op.constraint_axis+'] '+getattr(op,'constraint_value','')
     if op and op.tool == 'DRAW': tool += ' · ' + op.shape
+    if op and op.tool=='CUT':tool+=' | '+('ALL BRUSHES IN OBJECT' if getattr(op,'cut_all',False) else 'CLICKED BRUSH')
     if op and op.tool=='INSET':
         tool+=f' | Border {op.amount:g}'
         if op.plan is None: tool+=' (no valid inset)'
@@ -241,6 +242,7 @@ def draw_badge():
         if op.tool in ('BEVEL','HOLLOW'):hint='Move mouse: thickness | Shift: off grid | Click: confirm | Esc: cancel'
         if op.tool=='BEVEL': hint='Wheel: segments | '+hint
         if op.tool=='INSET': hint='Move mouse / Type: border width | Shift: off grid | Enter/Click: slice | Esc: cancel'
+        if op.tool=='CUT': hint='1: Clicked brush | 2: All brushes in object | X/Y/Z: axis | Ctrl: snap | Click: cut | Right-click: cancel'
         if op.tool=='MOVE' and op.sub=='SIDE': hint='L: toggle coplanar faces | '+hint
         if op.tool=='DRAW':
             hint='  '.join(str(i+1)+' '+drawbrush.bs.NAMES[key] for i,key in enumerate(op._shapes()))+' | Ctrl Add/Sub | Shift Free | Esc Back'

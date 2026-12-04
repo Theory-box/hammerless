@@ -350,6 +350,8 @@ def carve_shape(context, drawn: Drawn, material=None) -> int:
 def tool_menu_actions(op):
     """Actions available in the active child tool, independent of popup drawing."""
     actions=[]
+    if op.tool=='CUT':
+        actions += [('1: Clicked brush','CUT_SCOPE:BRUSH'),('2: All brushes in object','CUT_SCOPE:OBJECT')]
     if op.tool=='DRAW':
         for index,key in enumerate(op._shapes()):
             prefix='Cancel current shape; draw ' if op.stage!='HOVER' else 'Draw '
@@ -968,7 +970,8 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         self.keep = self.settings.keep_drawing if self.settings is not None else False
         self.flip = self.turn = False
         self.made = 0
-        self.tool = "DRAW"                         # (or one of blockedit's: MOVE, CUT, HOLLOW, BEVEL, DUP, EXTRUDE)
+        self.tool = "DRAW"                         # (or one of blockedit's editing tools)
+        self.cut_all = False
         self.constraint_axis = None
         self.area = context.area
         self.menu_action=None
@@ -1158,6 +1161,14 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             if action not in {value for _title,value in tool_menu_actions(self)}:return {'RUNNING_MODAL'}
             if action=='EXIT':
                 self._end(context);return {'CANCELLED'}
+            if action.startswith('CUT_SCOPE:'):
+                self.cut_all=action.endswith('OBJECT')
+                if self.stage=='EDIT':
+                    from types import SimpleNamespace
+                    point=SimpleNamespace(mouse_x=self.mouse_px[0],mouse_y=self.mouse_px[1],ctrl=False,shift=False)
+                    self._edit_adjust(context,point,True)
+                self._status(context)
+                return {'RUNNING_MODAL'}
             if action=='RESET':self._start_over()
             elif action.startswith('SHAPE:'):
                 self._start_over();self._shape_to(action.split(':',1)[1])
@@ -1186,6 +1197,11 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         # Any chord cancels a pending Ctrl tap, even when handled by an early return.
         if event.value == 'PRESS' and event.type not in ('LEFT_CTRL','RIGHT_CTRL'):
             self.tap = None
+        if self.workspace_edit and self.tool=='CUT' and event.type in ('ONE','TWO') and event.value=='PRESS' and not (event.ctrl or event.alt or event.oskey):
+            self.cut_all=event.type=='TWO'
+            if self.stage=='EDIT':self._edit_adjust(context,event,not event.shift)
+            self._status(context)
+            return {'RUNNING_MODAL'}
         if self.workspace_edit and self.tool=='MOVE' and self.sub=='SIDE' and event.type=='L' and event.value=='PRESS' and not (event.ctrl or event.alt or event.oskey):
             self.coplanar=not self.coplanar
             if self.stage=='EDIT': self._edit_adjust(context,event,not event.shift)
@@ -1222,7 +1238,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         if self.workspace_edit and self.stage=='EDIT' and event.value=='PRESS' and not event.ctrl and not event.alt:
             from .blocktransform import DIGITS
             token=DIGITS.get(event.type) or {'PERIOD':'.','MINUS':'-'}.get(event.type)
-            if (self.constraint_axis or self.tool=='INSET') and (token is not None or event.type=='BACK_SPACE'):
+            if self.tool!='CUT' and (self.constraint_axis or self.tool=='INSET') and (token is not None or event.type=='BACK_SPACE'):
                 self.constraint_value=self.constraint_value[:-1] if event.type=='BACK_SPACE' else self.constraint_value+token
                 self._edit_adjust(context,event,not event.shift);self._status(context)
                 return {'RUNNING_MODAL'}
@@ -1882,8 +1898,12 @@ class HL_PT_blockout(bpy.types.Panel):
                 box.label(text="Right-click: return to selection")
             else:
                 box.label(text=blockedit.NAMES.get(op.tool,op.tool))
+                if op.tool=='CUT':
+                    for title,scope in (('1  Clicked brush','BRUSH'),('2  All brushes in object','OBJECT')):
+                        box.operator('hammerless.blockout_tool_menu_action',text=title,depress=(getattr(op,'cut_all',False)==(scope=='OBJECT'))).action='CUT_SCOPE:'+scope
                 if op.edit_text: box.label(text=op.edit_text)
                 for title,action in tool_menu_actions(op):
+                    if action.startswith('CUT_SCOPE:'):continue
                     if action=='EXIT': title="Esc: return to selection"
                     elif action=='CONFIRM': title="Enter / Click: confirm"
                     box.label(text=title)
