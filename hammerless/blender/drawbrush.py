@@ -998,6 +998,8 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         return {"RUNNING_MODAL"}
 
     def _start_over(self):
+        self.workspace_group=[]
+        self.group_plans=None
         self.constraint_axis = None
         self.constraint_value = ''
         self.stage = "HOVER"
@@ -1130,6 +1132,25 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             return {"CANCELLED"}
 
     def _modal(self, context, event):
+        if self.workspace_draw or self.workspace_edit:
+            # Child modal handlers run before the parent. Scope all input here,
+            # not just right-click, so sidebar/editor interactions stay native.
+            if context.mode != 'OBJECT' or context.area is None or getattr(self.area,'type','VIEW_3D')!='VIEW_3D':
+                self._end(context);return {'CANCELLED'}
+            if event.type=='WINDOW_DEACTIVATE':
+                self.tap=None;return {'PASS_THROUGH'}
+            if context.area==self.area and self.stage=='HOVER' and event.type!='TIMER':
+                self._pick_view(context,event)
+            inside=(context.area==self.area and context.region is not None
+                    and context.region.type=='WINDOW'
+                    and (event.type=='TIMER' or self._over_view(context,event)))
+            if not inside:
+                self.tap=None
+                # Releasing a direct drag outside the viewport cancels it; do
+                # not leave a drag latched or confirm using sidebar coordinates.
+                if self.workspace_drag and self.stage=='EDIT' and event.type=='LEFTMOUSE' and event.value=='RELEASE':
+                    self._end(context);return {'CANCELLED'}
+                return {'PASS_THROUGH'}
         action=getattr(self,'menu_action',None)
         if action:
             self.menu_action=None
@@ -1495,8 +1516,13 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         self.shape = shape
 
     def _undo(self, context, redo: bool):
-        """Ctrl+Z / Ctrl+Shift+Z while the tool is on. A shape being drawn is dropped; otherwise Blender's own
-        undo or redo runs (each placed shape is a step) and the tool stays on."""
+        """Cancel previews first; the workspace owns undo of committed edits."""
+        if self.workspace_edit:
+            # First undo cancels this uncommitted preview. Return control to the
+            # selection workspace; it owns undo of committed scene changes.
+            self.workspace_group=[];self.group_plans=None
+            self._end(context)
+            return {'CANCELLED'}
         if self.stage != "HOVER":
             self._start_over()
             self._status(context)
@@ -1671,7 +1697,7 @@ def _outward(me) -> None:
 
 def _draw_overlay():
     op = _draw["op"]
-    if op is None:
+    if op is None or bpy.context.area != op.area:
         return
     try:
         shader = gpu.shader.from_builtin("UNIFORM_COLOR")
@@ -1725,7 +1751,7 @@ def _draw_overlay():
 def _draw_text():
     """The ruler's numbers, the footprint's sizes and a named height's name by the mouse (drawn in pixels)."""
     op = _draw["op"]
-    if op is None:
+    if op is None or bpy.context.area != op.area:
         return
     try:
         region, rv3d = bpy.context.region, bpy.context.region_data

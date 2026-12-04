@@ -17,7 +17,9 @@ from mathutils import Euler, Vector
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import hammerless
 
+print("SELECTION registering addon",flush=True)
 hammerless.register()
+print("SELECTION addon registered",flush=True)
 from hammerless.blender import blockgrid, drawbrush, blockworkspace as ws
 from hammerless.blender.drawbrush import Drawn, add_shape, frame_for
 
@@ -28,7 +30,7 @@ state = {"i": 0, "seen": set()}
 
 
 def check(ok, what):
-    print("EDIT", "ok  " if ok else "FAIL", what)
+    print("EDIT", "ok  " if ok else "FAIL", what,flush=True)
     if not ok:
         fails.append(what)
 
@@ -143,6 +145,11 @@ steps += [lambda:check(not ws.available('HOLLOW') and not ws.available('BEVEL'),
 steps += key('THREE')+click(64,32,64)+shift_click(232,32,64)
 steps += [lambda:check(len(ws.active.selections)==2,'Shift selects two faces')]+move(-300,200,0)
 steps += [lambda:check(len(ws.active.selected_fill)>0,'face selections stay filled away from hover')]
+# Cancelling a grouped preview must leave selection mode, never stale child snapshots.
+steps += key('G')+key('Z')+key('EIGHT')
+steps += [lambda:ev('Z','PRESS',.5,.5,ctrl=True),lambda:ev('Z','RELEASE',.5,.5,ctrl=True)]
+steps += [lambda:check(op() is None and all(abs(v-64)<.05 for v in tops()),'Ctrl Z cancels grouped preview without mutation')]
+steps += click(64,32,64)+shift_click(232,32,64)
 steps += key('G')+key('Z')+key('EIGHT')+key('RET')
 def tops():
     pts=A();return max(v.z for v in pts if v.x<150),max(v.z for v in pts if v.x>150)

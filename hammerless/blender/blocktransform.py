@@ -118,6 +118,8 @@ class TransformSession:
 
     def commit(self, context, duplicate_fn):
         if self.error: raise ValueError(self.error)
+        previous_active=context.view_layer.objects.active
+        previous_selection=list(context.selected_objects)
         targets = duplicate_fn(context,self.objects) if self.duplicate else self.objects
         try:
             for original, target in zip(self.objects,targets): target.matrix_world=self.matrix @ self.original[original.name]
@@ -126,10 +128,20 @@ class TransformSession:
         except Exception:
             if self.duplicate:
                 import bpy
+                from .blockworkspace import owned_dependents
+                created=[];meshes=set()
                 for target in targets:
-                    for child in list(target.children_recursive):
-                        if blockgrid.is_cutter(child): bpy.data.objects.remove(child,do_unlink=True)
-                    bpy.data.objects.remove(target,do_unlink=True)
+                    for item in [target]+owned_dependents(context,target):
+                        if item not in created:created.append(item)
+                for item in created:
+                    meshes.add(item.data)
+                    source=blockcut.source(item)
+                    if source is not None:meshes.add(source)
+                for item in reversed(created):bpy.data.objects.remove(item,do_unlink=True)
+                for mesh in meshes:
+                    if mesh.users==0:bpy.data.meshes.remove(mesh)
+                for original in previous_selection:original.select_set(True)
+                context.view_layer.objects.active=previous_active
             else:
                 for obj in self.objects: obj.matrix_world=self.original[obj.name]
             context.view_layer.update();blockcut.sync(context)

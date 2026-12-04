@@ -62,8 +62,8 @@ try:
         ws.active=SimpleNamespace(owner=lambda:a,component='BRUSH',selected_hit=('windows',(0,0,1),(0,0,1)),selections=[1,2,3])
         assert ws.available('DUPLICATE')
     finally:ws.active=previous
-    fake=SimpleNamespace(workspace_draw=True,workspace_edit='',tap=('pending',),menu_action=None,area=1,_over_view=lambda *args:True)
-    context=SimpleNamespace(area=1,region=SimpleNamespace(type='WINDOW'))
+    fake=SimpleNamespace(workspace_draw=True,workspace_edit='',tap=('pending',),menu_action=None,workspace_drag=False,stage='HOVER',area=1,_over_view=lambda *args:True,_pick_view=lambda *args:None)
+    context=SimpleNamespace(mode='OBJECT',area=1,region=SimpleNamespace(type='WINDOW'))
     event=SimpleNamespace(type='RIGHTMOUSE',value='PRESS',ctrl=True,shift=False,alt=False,oskey=False)
     assert drawbrush.HL_OT_draw_brush._modal(fake,context,event)=={'RUNNING_MODAL'} and fake.tap is None
     context.area=2

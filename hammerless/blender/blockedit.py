@@ -479,8 +479,10 @@ def hide_parts(obj, indices, upm):
         write(new,hidden,recs,upm)
         write(obj,left,recs,upm)
     except Exception:
-        mesh=new.data;bpy.data.objects.remove(new,do_unlink=True)
+        mesh,src=new.data,blockcut.source(new)
+        bpy.data.objects.remove(new,do_unlink=True)
         if mesh.users==0:bpy.data.meshes.remove(mesh)
+        if src is not None and src != mesh and src.users==0:bpy.data.meshes.remove(src)
         raise
     world=new.matrix_world.copy();new.parent=obj;new.matrix_world=world
     new[HIDDEN]=obj.name
@@ -1062,9 +1064,11 @@ class EditTools:
                     me = o.data; bpy.data.objects.remove(o, do_unlink=True)
                     if me.users == 0: bpy.data.meshes.remove(me)
             self.report({'ERROR'}, str(ex))
+            if getattr(self,'workspace_edit',''):self.workspace_complete=True
             self._start_over()
             return
         except ReferenceError:                             # (the object went meanwhile)
+            if getattr(self,'workspace_edit',''):self.workspace_complete=True
             self._start_over()
             return
         self.made += 1

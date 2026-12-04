@@ -91,7 +91,8 @@ try:
     fake.constraint_axis=None;fake.workspace_draw=False;fake._status=lambda c:None
     fake.report=lambda *args:None;fake.ed=dict(ed,n=Vector((0,0,1)))
     event=SimpleNamespace(type='X',value='PRESS',ctrl=False,alt=False,oskey=False)
-    drawbrush.HL_OT_draw_brush._modal(fake,None,event)
+    fake.area=1;fake.stage='EDIT';fake._over_view=lambda *args:True
+    drawbrush.HL_OT_draw_brush._modal(fake,SimpleNamespace(mode='OBJECT',area=1,region=SimpleNamespace(type='WINDOW')),event)
     assert fake.constraint_axis=='X', 'Other selected side permits axis tangent to active top'
     previous=ws.active
     try:
