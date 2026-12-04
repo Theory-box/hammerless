@@ -14,7 +14,20 @@ are exposed.
 Grid settings remain accessible. Shape Sizes shows only parameters relevant to
 the current drawn shape. Apply Cutters and scene setup utilities are hidden
 during previews. The panel shows a notice when the workspace belongs to another
-viewport. The viewport HUD and right-click menus remain available.
+viewport. The viewport HUD remains available. Right-click opens the context menu
+only in selection; during drawing or an edit it cancels the operation and returns
+to selection. Object transforms also cancel on right-click.
+
+Ctrl snapping for object movement and Shift+D prioritizes vertices, nearby edges,
+then the face under the mouse. Component duplication uses the existing matching
+edge/vertex target logic. Typed transform values take precedence. Surface targets
+remain solid geometry; snapping to wireframe cutter-only geometry is not added.
+
+Next batch: rectangular component selection within the current Edit owner only,
+with additive selection, for moving upper vertices across its brushes. Explicitly
+hidden brushes must never be selected or moved. Whether vertices occluded by the
+front of an otherwise visible brush participate is a separate select-through
+choice; it must not reveal or include hidden brushes.
 
 Validation: a windowed test exercises the panel content and real modal transitions
 through selection, drawing, inset and object transforms. It confirms that returning

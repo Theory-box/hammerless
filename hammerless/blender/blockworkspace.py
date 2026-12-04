@@ -446,6 +446,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
         self.update_transform(context,event)
 
     def update_transform(self, context, event):
+        from .drawbrush import SNAP_PIXELS
         xy=(event.mouse_region_x,event.mouse_region_y)
         origin=view3d_utils.region_2d_to_origin_3d(context.region,context.region_data,xy)
         direction=view3d_utils.region_2d_to_vector_3d(context.region,context.region_data,xy)
@@ -453,17 +454,30 @@ class HL_OT_shape_workspace(bpy.types.Operator):
         if event.ctrl and self.transform.kind=='MOVE' and not self.transform.numeric:
             excluded=set(self.transform.objects)
             for obj in self.transform.objects: excluded.update(obj.children_recursive)
-            hit,location,_normal,_face,obj,matrix=blockgrid.cast(context,context.evaluated_depsgraph_get(),origin,direction,
+            dg=context.evaluated_depsgraph_get()
+            hit,location,_normal,_face,obj,matrix=blockgrid.cast(context,dg,origin,direction,
                 'SOLID',lambda o:o not in excluded)
             if hit:
                 closest=None
-                indices=obj.data.polygons[_face].vertices if 0 <= _face < len(obj.data.polygons) else ()
-                for index in indices:
-                    world=matrix @ obj.data.vertices[index].co
+                mesh=obj.evaluated_get(dg).data
+                indices=mesh.polygons[_face].vertices if 0 <= _face < len(mesh.polygons) else ()
+                points=[matrix @ mesh.vertices[index].co for index in indices]
+                for world in points:
                     pixel=view3d_utils.location_3d_to_region_2d(context.region,context.region_data,world)
                     if pixel is not None:
                         distance=(pixel-Vector(xy)).length
-                        if distance<12 and (closest is None or distance<closest[0]): closest=(distance,world)
+                        if distance<=SNAP_PIXELS and (closest is None or distance<closest[0]): closest=(distance,world)
+                # Match drawing/component edits: vertices first, then nearby
+                # edges, then the face. Object moves and Shift+D share this path.
+                if closest is None:
+                    for i,a in enumerate(points):
+                        edge=points[(i+1)%len(points)]-a
+                        if edge.length_squared<1e-12: continue
+                        point=a+edge*max(0,min(1,(location-a).dot(edge)/edge.length_squared))
+                        pixel=view3d_utils.location_3d_to_region_2d(context.region,context.region_data,point)
+                        if pixel is not None:
+                            distance=(pixel-Vector(xy)).length
+                            if distance<=SNAP_PIXELS and (closest is None or distance<closest[0]):closest=(distance,point)
                 self.transform.snap_to(closest[1] if closest else location)
         text=self.transform.error or self.transform.label
         self.area.header_text_set(None)

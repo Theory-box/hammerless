@@ -65,7 +65,8 @@ try:
     fake=SimpleNamespace(workspace_draw=True,workspace_edit='',tap=('pending',),menu_action=None,workspace_drag=False,stage='HOVER',area=1,_over_view=lambda *args:True,_pick_view=lambda *args:None)
     context=SimpleNamespace(mode='OBJECT',area=1,region=SimpleNamespace(type='WINDOW'))
     event=SimpleNamespace(type='RIGHTMOUSE',value='PRESS',ctrl=True,shift=False,alt=False,oskey=False)
-    assert drawbrush.HL_OT_draw_brush._modal(fake,context,event)=={'RUNNING_MODAL'} and fake.tap is None
+    fake._end=lambda *args:None
+    assert drawbrush.HL_OT_draw_brush._modal(fake,context,event)=={'CANCELLED'} and fake.tap is None
     context.area=2
     assert drawbrush.HL_OT_draw_brush._modal(fake,context,event)=={'PASS_THROUGH'}
     previous_op=drawbrush._draw['op']
@@ -78,3 +79,4 @@ try:
     print('BATCH PASS: three-brush rows, object group duplication, independent data, line cut',flush=True)
 except Exception:traceback.print_exc();sys.stdout.flush();os._exit(1)
 os._exit(0)
+

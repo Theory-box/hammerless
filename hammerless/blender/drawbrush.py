@@ -1177,10 +1177,9 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         if (self.workspace_draw or self.workspace_edit) and event.type=='RIGHTMOUSE':
             if event.value=='PRESS':self.tap=None
             if context.area!=self.area or context.region is None or context.region.type!='WINDOW' or not self._over_view(context,event):return {'PASS_THROUGH'}
-            if event.value=='PRESS' and not (event.ctrl or event.shift or event.alt or event.oskey):
-                self.menu_event={key:getattr(event,key,0) for key in ('mouse_x','mouse_y','mouse_region_x','mouse_region_y')}
-                self.tap=None
-                bpy.ops.wm.call_menu(name='HL_MT_blockout_tool_context')
+            if event.value=='PRESS':
+                self._end(context)
+                return {'CANCELLED'}
             return {'RUNNING_MODAL'}
         # Popup timer events must not reposition a preview using menu coordinates.
         if (self.workspace_draw or self.workspace_edit) and event.type=='TIMER':return {'RUNNING_MODAL'}
@@ -1880,6 +1879,7 @@ class HL_PT_blockout(bpy.types.Panel):
                     box.label(text="Alt+click face: align grid")
                     box.label(text="Alt+click empty space: reset grid")
                 box.label(text="Esc: stop drawing" if op.stage=='HOVER' else "Esc: cancel current shape")
+                box.label(text="Right-click: return to selection")
             else:
                 box.label(text=blockedit.NAMES.get(op.tool,op.tool))
                 if op.edit_text: box.label(text=op.edit_text)
@@ -1890,6 +1890,7 @@ class HL_PT_blockout(bpy.types.Panel):
                 if op.tool=='INSET': box.label(text="Type border width")
                 elif op.tool in ('MOVE','DUP','EXTRUDE'): box.label(text="Hold Ctrl: snap")
                 box.label(text="Hold Shift: off grid")
+                box.label(text="Right-click: cancel operation")
             layout.prop(s,"grid")
             if op and op.tool=='DRAW':
                 layout.prop(s,"show_ruler",toggle=True)
