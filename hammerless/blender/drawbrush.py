@@ -407,7 +407,8 @@ class HL_MT_blockout_tool_context(bpy.types.Menu):
             self.layout.operator('hammerless.blockout_tool_menu_action',text=title).action=action
         self.layout.separator()
         self.layout.label(text='Hold Shift: off grid')
-        if op.tool not in ('BEVEL','HOLLOW'):self.layout.label(text='Hold Ctrl: surface / vertex snap')
+        if op.tool=='INSET':self.layout.label(text='Type border width; Enter to slice')
+        elif op.tool not in ('BEVEL','HOLLOW'):self.layout.label(text='Hold Ctrl: surface / vertex snap')
 
 
 class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
@@ -1222,7 +1223,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         if self.workspace_edit and self.stage=='EDIT' and event.value=='PRESS' and not event.ctrl and not event.alt:
             from .blocktransform import DIGITS
             token=DIGITS.get(event.type) or {'PERIOD':'.','MINUS':'-'}.get(event.type)
-            if self.constraint_axis and (token is not None or event.type=='BACK_SPACE'):
+            if (self.constraint_axis or self.tool=='INSET') and (token is not None or event.type=='BACK_SPACE'):
                 self.constraint_value=self.constraint_value[:-1] if event.type=='BACK_SPACE' else self.constraint_value+token
                 self._edit_adjust(context,event,not event.shift);self._status(context)
                 return {'RUNNING_MODAL'}

@@ -30,7 +30,7 @@ from mathutils import Vector
 from . import blockgrid
 
 TOOLS = {"M": "MOVE", "C": "CUT", "H": "HOLLOW", "B": "BEVEL", "D": "DUP", "E": "EXTRUDE"}
-NAMES = {"MOVE": "Move", "CUT": "Cut", "HOLLOW": "Hollow", "BEVEL": "Bevel", "DUP": "Duplicate", "EXTRUDE": "Extrude"}
+NAMES = {"MOVE": "Move", "CUT": "Cut", "HOLLOW": "Hollow", "BEVEL": "Bevel", "DUP": "Duplicate", "EXTRUDE": "Extrude", "INSET": "Inset"}
 SUBS = ("CORNER", "EDGE", "SIDE", "BRUSH")        # (Move's 1, 2, 3, 4)
 SUB_NAMES = {"CORNER": "a corner", "EDGE": "an edge", "SIDE": "a side", "BRUSH": "a whole brush"}
 EPS = 0.05                    # (game units: planes this near are the same plane)
@@ -253,6 +253,51 @@ def plan_cut(parts, plane):
         out += [front, back]
         changed += [front, back]
     return (out, changed) if changed else None
+
+
+def plan_inset(parts, found, normal, amount: float, tag: int):
+    """Partition one convex brush into a center and border, without removing volume.
+
+    Offset the picked face's edge planes inward, extending each slice through
+    the brush parallel to the face normal. Adjacent border strips share corners.
+    """
+    from ..core import csg
+    if not math.isfinite(amount) or amount <= 0: return None
+    index, side, face = found
+    sides, convex, raw = parts[index]
+    if not convex or len(face) < 3: return None
+    n = Vector(normal).normalized()
+    center = sum((Vector(p) for p in face), Vector()) / len(face)
+    planes = []
+    for i, point in enumerate(face):
+        a, b = Vector(point), Vector(face[(i + 1) % len(face)])
+        outward = (b - a).cross(n)
+        if outward.length < 1e-6: continue
+        outward.normalize()
+        if outward.dot(center - a) > 0: outward.negate()
+        plane = (tuple(outward), outward.dot(a) - amount, tag)
+        if not any(_match(p, outward, plane[1]) for p in planes): planes.append(plane)
+    if len(planes) < 3: return None
+    inner = csg.intersect(sides, sides + planes)
+    if inner is None or abs(inner.volume()) < 1e-3: return None
+    # A surviving volume below a sloping face is not a valid face inset.
+    if not any(_match(s, n, side[1]) for s in inner.sides): return None
+    remainder, border = raw, []
+    for plane in planes:
+        outside, inside = csg.clip(remainder.sides, plane)
+        if inside is None: return None
+        if outside is not None:
+            if abs(outside.volume()) < 1e-3: return None
+            border.append(outside)
+        remainder = inside
+    changed = border + [remainder]
+    original_volume = abs(raw.volume())
+    # Native clipping and source-coordinate quantization introduce small volume
+    # differences on rotated faces; reject loss beyond 0.01%, not roundoff.
+    if not border or abs(sum(abs(p.volume()) for p in changed) - original_volume) > max(.01, original_volume * 1e-4): return None
+    out = [p for _s, _c, p in parts]
+    out[index:index + 1] = changed
+    return out, changed
 
 
 def plan_hollow(parts, thickness: float, indices=None):
@@ -638,7 +683,8 @@ class EditTools:
                     "HOLLOW": f"{name}: click a blockout",
                     "BEVEL": f"{name}: click an edge of a blockout",
                     "DUP": f"{name}: click a blockout to copy",
-                    "EXTRUDE": f"{name}: click a face of a blockout"}[self.tool]
+                    "EXTRUDE": f"{name}: click a face of a blockout",
+                    "INSET": f"{name}: click one convex brush face"}[self.tool]
         ok = "click to apply" if self.plan is not None else "nothing to do there yet"
         if self.tool == "MOVE" and self.sub != "SIDE":
             return f"{name}: {ok}   it moves on the grid of the face it was picked on   Ctrl: to what the mouse is on"
@@ -647,7 +693,8 @@ class EditTools:
                 "HOLLOW": f"{name}, walls {self.amount:g} thick: {ok}",
                 "BEVEL": f"{name} {self.amount:g}, {self.bevel_segments} segments (wheel): {ok}",
                 "DUP": f"{name}, {self.copies} in between (the wheel changes that): {ok}",
-                "EXTRUDE": f"{name} {self.amount:g}: {ok}   Ctrl: to the level of what the mouse is on"}[self.tool]
+                "EXTRUDE": f"{name} {self.amount:g}: {ok}   Ctrl: to the level of what the mouse is on",
+                "INSET": f"{name}, border {self.amount:g}: {ok}   Type width; Shift: off grid"}[self.tool]
 
     def _edit(self, context, event, click: bool, snap: bool) -> None:
         if self.stage == "HOVER":
@@ -757,7 +804,7 @@ class EditTools:
             hot["index"] = found[0]
             hot["a"], hot["b"] = self._face_frame(context, event, obj, index, normal, loc, snap)
             lines = edges([parts[found[0]][2]], upm)
-        elif tool == "EXTRUDE":
+        elif tool in ("EXTRUDE", "INSET"):
             found = find_piece(parts, n, d, Vector(loc) * upm)
             if found is None:
                 return
@@ -821,7 +868,7 @@ class EditTools:
         self.amount = 0.0
         self.copies = 0
         tool, ed = self.tool, self.ed
-        if tool == "EXTRUDE" or (tool == "MOVE" and self.sub == "SIDE"):
+        if tool in ("EXTRUDE", "INSET") or (tool == "MOVE" and self.sub == "SIDE"):
             self.n, self.u, self.v = frame_for(ed["n"])
             self.n, self.d0 = ed["n"], ed["d"]
         elif tool in ("CUT", "MOVE"):
@@ -981,6 +1028,12 @@ class EditTools:
                 self.group_plans=plan_selection_duplicate(self.workspace_group,offsets) if self.plan else None
             lines = [q for off in offsets for q in edges(raws, upm, None, off)] if self.plan else lines
             self.edit_text = f"{da:+g}, {db:+g}" + (f"   {self.copies} in between" if self.copies else "   wheel: more")
+        elif tool == "INSET":
+            typed = getattr(self, 'constraint_value', '')
+            try: self.amount = float(typed) if typed else round(_snap(far, self.grid, snap), 4)
+            except ValueError: self.amount = 0
+            self.plan = plan_inset(parts, ed['found'], ed['n'], self.amount, CUTTER_TAG + 1)
+            self.edit_text = f"border {self.amount:g}" + ("" if self.plan is not None else " (choose a positive width that leaves a center)")
         elif tool == "HOLLOW":
             self.amount = max(1.0, _snap(far, self.grid, snap)) if not still else float(self.sz.wall_thickness)
             indices=[ed['index']] if getattr(self,'workspace_edit','') and 'index' in ed else None
@@ -1020,7 +1073,7 @@ class EditTools:
         from .brushtools import CUTTER_TAG
         ed, tool = self.ed, self.tool
         recs = dict(ed["recs"])
-        if tool in ("BEVEL", "EXTRUDE"):                   # (the new faces look like the side they came from)
+        if tool in ("BEVEL", "EXTRUDE", "INSET"):          # (the new faces look like the side they came from)
             recs[CUTTER_TAG + 1] = recs.get(ed["found"][1][2], recs[CUTTER_TAG])
         made = []
         try:

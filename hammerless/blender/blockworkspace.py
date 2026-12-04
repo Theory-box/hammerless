@@ -22,7 +22,7 @@ def capture_overlay(fn):
 BINDINGS = {('D', False): 'DRAW', ('D', True): 'DUPLICATE', ('G', False): 'MOVE',
             ('R', False): 'ROTATE', ('S', False): 'SCALE', ('ESC', False): 'EXIT',
             ('TAB', False): 'EDIT', ('E', False): 'EXTRUDE', ('B', False): 'BEVEL',
-            ('C', False): 'CUT', ('H', False): 'HIDE', ('H', True): 'ISOLATE', ('O', True): 'HOLLOW', ('X', False): 'DELETE'}
+            ('C', False): 'CUT', ('P', False): 'INSET', ('H', False): 'HIDE', ('H', True): 'ISOLATE', ('O', True): 'HOLLOW', ('X', False): 'DELETE'}
 
 
 _overlay_shader = None
@@ -41,7 +41,7 @@ def surface_shader():
         _overlay_shader=gpu.shader.create_from_info(info)
     return _overlay_shader
 
-EDIT_ACTIONS={'EXTRUDE':{'SIDE'},'BEVEL':{'EDGE'},'HOLLOW':{'BRUSH'},
+EDIT_ACTIONS={'EXTRUDE':{'SIDE'},'INSET':{'SIDE'},'BEVEL':{'EDGE'},'HOLLOW':{'BRUSH'},
               'DUPLICATE':{'BRUSH'},'DELETE':{'BRUSH'},'HIDE':{'BRUSH'},'ISOLATE':{'BRUSH'}}
 
 def available(action):
@@ -49,7 +49,7 @@ def available(action):
     if action=='CONVERT_SUBTRACT':return bool(active.owner() and not active.subtract and not blockgrid.is_cutter(active.owner()) and active.component=='BRUSH' and active.selections)
     if action.startswith('COMPONENT:'):return active.owner() is not None
     if not active.owner():
-        if action in ('EXTRUDE','BEVEL','HOLLOW','CUT'):return False
+        if action in ('EXTRUDE','INSET','BEVEL','HOLLOW','CUT'):return False
         if action in ('MOVE','ROTATE','SCALE','DUPLICATE','DELETE','HIDE','ISOLATE','EDIT'):
             return any(active.accepts(o) for o in bpy.context.selected_objects)
         return True
@@ -65,7 +65,7 @@ def selection_hint():
     options=['1 Vertex  2 Edge  3 Face  4 Brush'] if active.owner() else []
     options+=['Shift+Click Select','D Draw']
     candidates=[('MOVE','G Move'),('ROTATE','R Rotate'),('SCALE','S Scale'),
-        ('DUPLICATE','Shift+D Duplicate'),('EXTRUDE','E Extrude'),('BEVEL','B Bevel'),
+        ('DUPLICATE','Shift+D Duplicate'),('EXTRUDE','E Extrude'),('INSET','P Inset'),('BEVEL','B Bevel'),
         ('HOLLOW','Shift+O Hollow'),('CUT','C Cut'),('HIDE','H Hide'),('ISOLATE','Shift+H Isolate')]
     options += [label for action,label in candidates if available(action)]
     if available('EDIT'):options.append('Tab Scope')
@@ -177,7 +177,7 @@ class HL_MT_shape_context(bpy.types.Menu):
                    ('Leave Edit Mode' if active and active.owner() else 'Edit Selected — Tab', 'EDIT'),
                    ('Move — G', 'MOVE'), ('Duplicate — Shift+D', 'DUPLICATE')]
         if active and active.owner():
-            actions += [('Extrude — E', 'EXTRUDE'), ('Bevel — B', 'BEVEL'), ('Cut — C', 'CUT'), ('Hollow - Shift+O', 'HOLLOW')]
+            actions += [('Extrude — E', 'EXTRUDE'), ('Inset — P', 'INSET'), ('Bevel — B', 'BEVEL'), ('Cut — C', 'CUT'), ('Hollow - Shift+O', 'HOLLOW')]
         else: actions += [('Rotate — R', 'ROTATE'), ('Scale — S', 'SCALE')]
         actions += [('Vertex - 1','COMPONENT:CORNER'),('Edge - 2','COMPONENT:EDGE'),('Face - 3','COMPONENT:SIDE'),('Brush - 4','COMPONENT:BRUSH'),('Convert to Subtract','CONVERT_SUBTRACT')]
         actions += [('Hide - H','HIDE'),('Reveal - Alt+H','REVEAL'),('Isolate - Shift+H','ISOLATE')]
@@ -199,6 +199,9 @@ def draw_badge():
     tool = 'PREVIEW '+active.transform.label if active.transform else op.tool if op else 'SELECT'
     if op and getattr(op,'constraint_axis',None): tool += ' ['+op.constraint_axis+'] '+getattr(op,'constraint_value','')
     if op and op.tool == 'DRAW': tool += ' · ' + op.shape
+    if op and op.tool=='INSET':
+        tool+=f' | Border {op.amount:g}'
+        if op.plan is None: tool+=' (no valid inset)'
     if op and op.tool=='BEVEL':
         actual=getattr(op,'actual_segments',op.bevel_segments)
         tool+=f' | {actual} segments'
@@ -228,6 +231,7 @@ def draw_badge():
         hint='X/Y/Z Axis | Type distance | Ctrl Snap | Shift Free | Enter/Click Confirm | Esc Cancel'
         if op.tool in ('BEVEL','HOLLOW'):hint='Move mouse: thickness | Shift: off grid | Click: confirm | Esc: cancel'
         if op.tool=='BEVEL': hint='Wheel: segments | '+hint
+        if op.tool=='INSET': hint='Move mouse / Type: border width | Shift: off grid | Enter/Click: slice | Esc: cancel'
         if op.tool=='MOVE' and op.sub=='SIDE': hint='L: toggle coplanar faces | '+hint
         if op.tool=='DRAW':
             hint='  '.join(str(i+1)+' '+drawbrush.bs.NAMES[key] for i,key in enumerate(op._shapes()))+' | Ctrl Add/Sub | Shift Free | Esc Back'
@@ -595,7 +599,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             self.child = drawbrush._draw['op'] is not None
             self.visibility(context)
             return {'RUNNING_MODAL'}
-        edit_actions = {'MOVE':'MOVE','EXTRUDE':'EXTRUDE','BEVEL':'BEVEL','CUT':'CUT','HOLLOW':'HOLLOW','DUPLICATE':'DUP'}
+        edit_actions = {'MOVE':'MOVE','EXTRUDE':'EXTRUDE','INSET':'INSET','BEVEL':'BEVEL','CUT':'CUT','HOLLOW':'HOLLOW','DUPLICATE':'DUP'}
         if owner and action in edit_actions:
             if action not in ('MOVE','CUT','DUPLICATE','EXTRUDE','HOLLOW') and len(self.selections)>1:
                 self.report({'INFO'},'Select one component for this operation');return {'RUNNING_MODAL'}
