@@ -305,7 +305,7 @@ def draw_scope():
 
 class HL_OT_shape_workspace(bpy.types.Operator):
     bl_idname = 'hammerless.shape_workspace'
-    bl_label = 'Shape Workspace (Experimental)'
+    bl_label = 'Shape Workspace'
     bl_description = 'Select shapes; Tab edits one object; D draws; tap Ctrl switches solids and cutters'
 
     @classmethod

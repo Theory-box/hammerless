@@ -1820,15 +1820,14 @@ class HL_PT_blockout(bpy.types.Panel):
         layout = self.layout
         s = context.scene.hl_blockout
         layout.operator("hammerless.shape_workspace", icon="RESTRICT_SELECT_OFF")
+        layout.label(text="Drawing shortcuts (D to draw)")
         grid = layout.grid_flow(row_major=True, columns=2, even_columns=True, even_rows=True, align=True)
         for i, key in enumerate(bs.DRAWN):
-            op = grid.operator("hammerless.draw_brush", text=f"{i + 1}  {bs.NAMES[key]}")
-            op.shape, op.mode = key, "ADD"
+            grid.label(text=f"{i + 1}  {bs.NAMES[key]}")
         layout.label(text="Cutters (tap Ctrl in the tool)", icon="MOD_BOOLEAN")
         grid = layout.grid_flow(row_major=True, columns=2, even_columns=True, even_rows=True, align=True)
         for i, key in enumerate(bs.CUTTERS):
-            op = grid.operator("hammerless.draw_brush", text=f"{i + 1}  {bs.NAMES[key]}")
-            op.shape, op.mode = key, "CARVE"
+            grid.label(text=f"{i + 1}  {bs.NAMES[key]}")
         layout.operator("hammerless.blockout_apply", icon="CHECKMARK")
         conflicts = [o.name for o in context.view_layer.objects if o.get(blockcut.CONFLICT)]
         if conflicts:
@@ -1844,14 +1843,16 @@ class HL_PT_blockout(bpy.types.Panel):
         col.label(text="Click, click: a line at any angle")
         col.label(text="Then its width, then its height")
         col.label(text="Arch on a wall: its top edge, down, through")
-        col.label(text="1-7 shape, F flip, Esc done")
-        col.label(text="Ctrl+right click: delete a brush")
-        col.label(text="Shift+right click: hide it, Alt+: show all")
-        col.label(text="M move (1 corner, 2 edge, 3 side, 4 brush)")
-        col.label(text="C cut")
-        col.label(text="H hollow, B bevel, D duplicate, E extrude")
+        col.label(text="D draw; Tab object / edit scope")
+        col.label(text="G move, R rotate, S scale")
+        col.label(text="Shift+D duplicate; X delete")
+        col.label(text="H hide, Shift+H isolate, Alt+H reveal")
+        col.label(text="Edit: 1 vertex, 2 edge, 3 face, 4 brush")
+        col.label(text="Edit: C cut, E extrude, B bevel")
+        col.label(text="Edit: P inset face, Shift+O hollow brush")
+        col.label(text="Drawing: numbers change shape, F flip")
         col.label(text="Alt+click a face: draw on its grid")
-        col.label(text="Alt+right click: back to normal")
+        col.label(text="Alt+click empty space: reset drawing grid")
         col.label(text="Tap Ctrl: cutters (holes that stay editable)")
         col.label(text="Ctrl after it: snap to the brush you point at")
         col.label(text="Shift: off the grid")
