@@ -1027,9 +1027,17 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         self._edit_reset()
         if (self.workspace_draw or self.workspace_edit) and blockworkspace.active is not None:
             workspace = blockworkspace.active
+            previous_subtract = workspace.subtract
             if not workspace.owner() or not blockgrid.is_cutter(workspace.owner()):
                 workspace.subtract = self.sticky == 'CARVE'
             workspace.visibility(bpy.context)
+            if workspace.subtract != previous_subtract:
+                # Visibility and the cached Edit geometry must change together.
+                # The drawing child stays alive across Add/Subtract switches.
+                workspace.clear_selection()
+                workspace.hover_lines=[];workspace.hover_fill=[]
+                workspace.rebuild_dim(bpy.context)
+                workspace.selection_visuals(bpy.context)
         else:
             blockgrid.show_cutters(bpy.context, self.sticky == "CARVE")
 

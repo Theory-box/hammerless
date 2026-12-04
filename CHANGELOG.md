@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed stale Edit-mode cutter outlines when continuous drawing switches from Subtract to Add. Scope changes now refresh cached edges and selection visuals immediately.
+
 ## 0.20.42 (test release, 2026-12-03)
 
 - Shape Workspace is the Blockout entry point: selection-first object scope, Tab for scoped brush editing, and D for continuous drawing. The contextual panel has Select/Cancel and Draw buttons, applicable shortcuts and shape settings.
