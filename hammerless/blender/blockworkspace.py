@@ -257,12 +257,14 @@ def draw_scope():
         if active.dim_batch is not None:
             shader.uniform_float('color', (0, 0, 0, .45))
             active.dim_batch.draw(shader)
-        if active.owner() and selection_mode:
+        # Edges identify the Edit scope even while a child tool is running.
+        # Component markers remain specific to selection, not drawing/edit previews.
+        if active.owner():
             if active.edit_edges:
                 gpu.state.line_width_set(1.5)
                 shader.uniform_float('color',(.025,.025,.025,1))
                 batch_for_shader(shader,'LINES',{'pos':active.edit_edges}).draw(shader)
-            if active.component=='CORNER' and active.edit_points:
+            if selection_mode and active.component=='CORNER' and active.edit_points:
                 gpu.state.point_size_set(6.5)
                 shader.uniform_float('color',(1,.55,.1,1))
                 batch_for_shader(shader,'POINTS',{'pos':active.edit_points}).draw(shader)
