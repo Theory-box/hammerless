@@ -1607,6 +1607,10 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         except RuntimeError:
             pass
         self._start_over()
+        if self.workspace_draw and blockworkspace.active is not None:
+            # Continuous drawing keeps the child alive, so the parent does not
+            # get its usual child-exit opportunity to refresh Edit outlines.
+            blockworkspace.active.rebuild_dim(context)
         self._status(context)
         return {"RUNNING_MODAL"}
 
