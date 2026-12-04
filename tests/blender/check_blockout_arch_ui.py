@@ -126,6 +126,10 @@ steps += [lambda:ev('LEFTMOUSE','PRESS',*spot(64,0,32),alt=True),lambda:ev('LEFT
 steps += click(16,0,56) + click(112,0,56) + click(112,0,8) + click(112,0,8)
 steps += [lambda:check(len(bpy.data.objects['A'].data.polygons)>6,'arch committed into Edit owner'),lambda:check(len(bpy.data.objects)==2,'no separate arch object'),lambda:check(op() is not None and op().stage=='HOVER','drawing continues')]
 steps += [lambda:check(len(ws.active.edit_edges)==2*len(bpy.data.objects['A'].data.edges),'new arch gets Edit outlines while drawing continues')]
+steps += [lambda:ev('Z','PRESS',.5,.5,ctrl=True),lambda:ev('Z','RELEASE',.5,.5,ctrl=True)]
+steps += [lambda:check(len(bpy.data.objects['A'].data.polygons)==6,'drawing undo removes arch'),lambda:check(len(ws.active.edit_edges)==2*len(bpy.data.objects['A'].data.edges),'undo immediately refreshes Edit edges')]
+steps += [lambda:ev('Z','PRESS',.5,.5,ctrl=True,shift=True),lambda:ev('Z','RELEASE',.5,.5,ctrl=True,shift=True)]
+steps += [lambda:check(len(bpy.data.objects['A'].data.polygons)>6,'drawing redo restores arch'),lambda:check(len(ws.active.edit_edges)==2*len(bpy.data.objects['A'].data.edges),'redo immediately refreshes Edit edges')]
 steps += key('ESC') + key('TAB') + key('ESC')
 def finish():
     check(drawbrush._draw['error'] is None and ws.overlay_error is None,'no overlay errors')
@@ -137,6 +141,3 @@ def tick():
         import traceback;traceback.print_exc();sys.stdout.flush();os._exit(1)
     return .15
 bpy.app.timers.register(tick,first_interval=2)
-
-
-

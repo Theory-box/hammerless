@@ -1553,6 +1553,12 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         if context.mode != "OBJECT":                   # (undone back into another mode: the tool is for this one)
             self._end(context)
             return {"CANCELLED"}
+        if self.workspace_draw and blockworkspace.active is not None:
+            workspace=blockworkspace.active
+            workspace.clear_selection()
+            workspace.hover_lines=[];workspace.hover_fill=[]
+            workspace.rebuild_dim(context)
+            workspace.selection_visuals(context)
         self._status(context)
         return {"RUNNING_MODAL"}
 
