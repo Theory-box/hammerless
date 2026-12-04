@@ -373,7 +373,7 @@ def tool_menu_actions(op):
             if op.tool=='EXTRUDE' or (op.tool=='MOVE' and op.sub=='SIDE'):
                 normals=[item['n'] for item in getattr(op,'workspace_group',[]) if item]
                 if not normals and op.ed:normals=[op.ed['n']]
-                if normals and all(abs(axis.dot(n))<1e-4 for n in normals):continue
+                if normals and (any(abs(axis.dot(n))<1e-4 for n in normals) if op.tool=='EXTRUDE' else all(abs(axis.dot(n))<1e-4 for n in normals)):continue
             actions.append(('Constrain '+name+' - '+name,'KEY:'+name))
     actions += [('Finer grid - [','KEY:LEFT_BRACKET'),('Coarser grid - ]','KEY:RIGHT_BRACKET')]
     if op.workspace_draw and op.stage!='HOVER':actions.append(('Cancel current shape - Esc','RESET'))
@@ -1177,9 +1177,9 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                 axis=AXES[event.type]
                 in_plane=self.tool=='CUT' or self.tool=='DRAW'
                 normal_only=self.tool=='EXTRUDE' or (self.tool=='MOVE' and self.sub=='SIDE')
-                normals=[item['n'] for item in getattr(self,'workspace_group',[]) if item] if self.tool=='MOVE' and self.sub=='SIDE' else []
+                normals=[item['n'] for item in getattr(self,'workspace_group',[]) if item] if self.tool=='EXTRUDE' or (self.tool=='MOVE' and self.sub=='SIDE') else []
                 if not normals and self.ed:normals=[self.ed['n']]
-                tangent=bool(normals) and all(abs(axis.dot(n))<1e-4 for n in normals)
+                tangent=bool(normals) and (any(abs(axis.dot(n))<1e-4 for n in normals) if self.tool=='EXTRUDE' else all(abs(axis.dot(n))<1e-4 for n in normals))
                 if self.constraint_axis!=event.type and ((in_plane and abs(axis.dot(self.n))>1e-4) or (normal_only and tangent)):
                     self.report({'INFO'}, 'That axis cannot produce a valid change on this face')
                     return {'RUNNING_MODAL'}

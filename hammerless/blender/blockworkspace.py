@@ -57,7 +57,7 @@ def available(action):
     if action=='MOVE': return active.selected_hit is not None
     if action in EDIT_ACTIONS:
         return (active.component in EDIT_ACTIONS[action] and active.selected_hit is not None
-                and (action in ('HIDE','ISOLATE','DUPLICATE') or len(active.selections)==1))
+                and (action in ('HIDE','ISOLATE','DUPLICATE','EXTRUDE','HOLLOW','DELETE') or len(active.selections)==1))
     return True
 
 def selection_hint():
@@ -239,17 +239,17 @@ def draw_scope():
             shader.uniform_float('color', (0, 0, 0, .45))
             active.dim_batch.draw(shader)
         if active.owner() and selection_mode:
-            if active.component=='CORNER' and active.edit_points:
-                gpu.state.point_size_set(5)
-                shader.uniform_float('color',(.08,.08,.08,1))
-                batch_for_shader(shader,'POINTS',{'pos':active.edit_points}).draw(shader)
-            elif active.component=='EDGE' and active.edit_edges:
+            if active.edit_edges:
                 gpu.state.line_width_set(1.5)
                 shader.uniform_float('color',(.025,.025,.025,1))
                 batch_for_shader(shader,'LINES',{'pos':active.edit_edges}).draw(shader)
+            if active.component=='CORNER' and active.edit_points:
+                gpu.state.point_size_set(6.5)
+                shader.uniform_float('color',(1,.55,.1,1))
+                batch_for_shader(shader,'POINTS',{'pos':active.edit_points}).draw(shader)
         points=active.hover_points+active.selected_points
         if selection_mode and active.owner() and active.component=='CORNER' and points:
-            gpu.state.point_size_set(8)
+            gpu.state.point_size_set(10.4)
             shader.uniform_float('color',(1,.55,.1,1))
             batch_for_shader(shader,'POINTS',{'pos':points}).draw(shader)
         if selection_mode:
@@ -560,7 +560,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             return {'RUNNING_MODAL'}
         edit_actions = {'MOVE':'MOVE','EXTRUDE':'EXTRUDE','BEVEL':'BEVEL','CUT':'CUT','HOLLOW':'HOLLOW','DUPLICATE':'DUP'}
         if owner and action in edit_actions:
-            if action not in ('MOVE','CUT','DUPLICATE') and len(self.selections)>1:
+            if action not in ('MOVE','CUT','DUPLICATE','EXTRUDE','HOLLOW') and len(self.selections)>1:
                 self.report({'INFO'},'Select one component for this operation');return {'RUNNING_MODAL'}
             bpy.ops.hammerless.draw_brush('INVOKE_DEFAULT', mode='CARVE' if self.subtract else 'ADD',
                 workspace_scope=owner.name, workspace_edit=edit_actions[action], workspace_sub=self.component, workspace_drag=drag)
@@ -578,17 +578,27 @@ class HL_OT_shape_workspace(bpy.types.Operator):
                     child.workspace_pick = (True, Vector(loc), Vector(normal), self.selected_face, target, target.matrix_world.copy())
                 child.workspace_points = self.selected_component if action in ('MOVE','BEVEL') else None
                 child._edit_hover(context, picked, True)
+                if child.hot is None:
+                    child._end(context);self.child=False
+                    self.report({'WARNING'},'The selected component is no longer editable; select source geometry or edit its cutter')
+                    self.rebuild_dim(context);self.selection_visuals(context);self.status();return {'RUNNING_MODAL'}
                 if child.hot is not None:
-                    primary=child.hot;group=[]
-                    if action in ('MOVE','DUPLICATE'):
+                    primary=child.hot;group=[];invalid=False
+                    if action in ('MOVE','DUPLICATE','EXTRUDE','HOLLOW'):
                         for item in self.selections[:-1]:
                             target=bpy.data.objects.get(item['hit'][0])
-                            if target is None:continue
+                            if target is None:
+                                invalid=True;break
                             loc,normal=Vector(item['hit'][1]),Vector(item['hit'][2])
                             child.workspace_pick=(True,loc,normal,item['face'],target,target.matrix_world.copy())
                             child.workspace_points=item['points']
                             child._edit_hover(context,picked,True)
                             if child.hot is not None:group.append(child.hot)
+                            else:invalid=True;break
+                        if invalid:
+                            child._end(context);self.child=False
+                            self.report({'WARNING'},'A selected component is no longer editable; select the group again')
+                            self.rebuild_dim(context);self.selection_visuals(context);self.status();return {'RUNNING_MODAL'}
                         # Restore the active face's construction plane after preparing other selections.
                         target=bpy.data.objects.get(self.selected_hit[0])
                         child.workspace_pick=(True,Vector(self.selected_hit[1]),Vector(self.selected_hit[2]),self.selected_face,target,target.matrix_world.copy())
@@ -645,32 +655,41 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             bpy.ops.ed.undo_push(message='Hide/Reveal Brushes')
             return {'RUNNING_MODAL'}
         if action == 'DELETE':
-            if owner and len(self.selections)>1:
-                self.report({'INFO'},'Select one brush to delete');return {'RUNNING_MODAL'}
             if owner:
-                if self.selected_hit is None:
-                    self.report({'INFO'}, 'Select a brush to delete first')
-                    return {'RUNNING_MODAL'}
-                name, loc, normal = self.selected_hit
-                target = bpy.data.objects.get(name)
-                if target is None or not self.accepts(target): return {'RUNNING_MODAL'}
-                parts, recs = blockcut.read(target, context.scene.hammerless.units_per_meter)
-                upm = context.scene.hammerless.units_per_meter
-                found = blockedit.find_piece(parts, Vector(normal), Vector(loc).dot(Vector(normal))*upm, Vector(loc)*upm)
-                if found is None:
-                    self.report({'INFO'}, 'Select a source brush face, or switch to its cutter')
-                    return {'RUNNING_MODAL'}
-                remain = [raw for i, (_s,_c,raw) in enumerate(parts) if i != found[0]]
-                if remain: blockedit.write(target, remain, recs, upm)
-                else:
-                    for cutter in owned_dependents(context,target): bpy.data.objects.remove(cutter,do_unlink=True)
-                    bpy.data.objects.remove(target,do_unlink=True)
-                    if name == self.owner_name: self.owner_name = ''; self.subtract = False
-                    blockcut.sync(context)
-                self.selected_hit = None; self.selected_lines = []; self.hover_lines = []
-                self.hover_fill=[];self.clear_selection()
-                self.rebuild_dim(context); self.status()
-                bpy.ops.ed.undo_push(message='Delete Brush')
+                upm=context.scene.hammerless.units_per_meter
+                grouped={}
+                for item in self.selections:
+                    name,loc,normal=item['hit'];target=bpy.data.objects.get(name)
+                    if target is None or not self.accepts(target) or blockcut.protected(target):
+                        self.report({'WARNING'},'Selection changed or has protected edits; select the brushes again')
+                        return {'RUNNING_MODAL'}
+                    parts,recs=blockcut.read(target,upm)
+                    found=blockedit.find_piece(parts,Vector(normal),Vector(loc).dot(Vector(normal))*upm,Vector(loc)*upm)
+                    if found is None:
+                        self.report({'WARNING'},'Select source brushes before deleting');return {'RUNNING_MODAL'}
+                    entry=grouped.setdefault(name,[target,parts,recs,set()]);entry[3].add(found[0])
+                changes=[(target,[raw for i,(_s,_c,raw) in enumerate(parts) if i not in indices],recs,parts)
+                         for target,parts,recs,indices in grouped.values()]
+                preserve={target.name for target,_remaining,_recs,_parts in changes
+                          if any(child.get('hl_hidden_owner')==target for child in owned_dependents(context,target))}
+                applied=[]
+                try:
+                    for target,remaining,recs,parts in changes:
+                        if remaining or target.name in preserve:
+                            blockedit.write(target,remaining,recs,upm);applied.append((target,parts,recs))
+                except Exception:
+                    for target,parts,recs in reversed(applied):blockedit.write(target,[raw for _s,_c,raw in parts],recs,upm)
+                    raise
+                for target,remaining,recs,parts in changes:
+                    if not remaining and target.name not in preserve:
+                        name=target.name
+                        for cutter in owned_dependents(context,target):bpy.data.objects.remove(cutter,do_unlink=True)
+                        bpy.data.objects.remove(target,do_unlink=True)
+                        if name==self.owner_name:self.owner_name='';self.subtract=False
+                blockcut.sync(context)
+                self.clear_selection();self.hover_lines=[];self.hover_fill=[];self.hover_points=[]
+                self.rebuild_dim(context);self.status()
+                bpy.ops.ed.undo_push(message='Delete Brushes')
             else:
                 objects = [o for o in context.selected_objects if self.accepts(o)]
                 for obj in list(objects):

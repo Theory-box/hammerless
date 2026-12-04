@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Blockout: dark edit edges in every component mode with larger orange vertices; Ctrl snapping for edge/vertex, axis and duplicate placement; multi-face extrusion and multi-brush Hollow/Delete.
+
 - Blockout: duplicate selected brush groups, context-sensitive drawing/edit popups, and Convert to Subtract for selected additive brushes. Line cut remains available in every Edit selection mode.
 
 - Blockout selection overlays use depth bias and retain selected highlights alongside hover. Shift-select moves multiple components; face moves default to one brush, with L toggling coplanar movement. Bevel wheel controls curved segments without zooming. Tool hints/menu entries follow component compatibility; the grid and component cues stop outside their tool scope.

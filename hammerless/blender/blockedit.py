@@ -198,6 +198,46 @@ def plan_selection_duplicate(targets, offsets):
     return plans
 
 
+def plan_selection_extrude(targets, amount, offset=None):
+    """Extrude each selected face, sharing distance (or an explicit world offset)."""
+    from .brushtools import CUTTER_TAG
+    groups={}
+    for item in targets:
+        first,selected=groups.setdefault(item['obj'].name,(item,{}))
+        index,side,face=item['found']
+        selected[(index,tuple(round(v,5) for v in item['n']),round(item['d'],4))]=item
+    plans=[]
+    for first,selected in groups.values():
+        pieces=[raw for _s,_c,raw in first['parts']];records=dict(first['recs'])
+        for item in selected.values():
+            index,side,face=item['found']
+            distance=item['n'].dot(offset) if offset is not None else amount
+            if distance<=1e-6:return None
+            tag=max([CUTTER_TAG]+list(records))+1
+            records[tag]=records.get(side[2],records[CUTTER_TAG])
+            result=plan_extrude([],face,item['n'],item['d'],distance,tag,offset)
+            if result is None:return None
+            pieces.extend(result[1])
+        plans.append((first['obj'],pieces,records,first['parts']))
+    return plans
+
+
+def plan_selection_hollow(targets, thickness):
+    groups={}
+    for item in targets:
+        first,indices=groups.setdefault(item['obj'].name,(item,set()))
+        indices.add(item['index'])
+    plans=[]
+    for first,indices in groups.values():
+        # All selected brushes must support the thickness; never partially hollow.
+        for index in indices:
+            if plan_hollow([first['parts'][index]],thickness) is None:return None
+        result=plan_hollow(first['parts'],thickness,indices)
+        if result is None:return None
+        plans.append((first['obj'],result[0],first['recs'],first['parts']))
+    return plans
+
+
 def plan_cut(parts, plane):
     """Every brush the plane passes through, in two: (all pieces, the new ones), or None when it cuts nothing."""
     from ..core import csg
@@ -736,6 +776,7 @@ class EditTools:
                 if found is None:
                     return
                 hot["index"], hot["points"] = found[0], [at]
+                hot["loc"] = at/upm
                 r = 5.0 / upm
                 c = corner[1]
                 lines = [tuple(c + self.u * r), tuple(c - self.u * r), tuple(c + self.v * r), tuple(c - self.v * r)]
@@ -758,6 +799,12 @@ class EditTools:
                     a, b = g.dot(self.u), g.dot(self.v)
                     c, r = g / upm, 5.0 / upm
                     lines = [tuple(c + self.u * r), tuple(c - self.u * r), tuple(c + self.v * r), tuple(c - self.v * r)]
+                elif self.sub == "EDGE":
+                    e0,e1=hot['points'];edge=e1-e0
+                    at=Vector(loc)*upm
+                    anchor=e0+edge*max(0,min(1,(at-e0).dot(edge)/max(edge.length_squared,1e-12)))
+                    hot['loc']=anchor/upm
+                    a,b=anchor.dot(self.u),anchor.dot(self.v)
                 hot["a"], hot["b"] = a, b
         hot["lines"] = lines
         self.hot = hot
@@ -799,8 +846,13 @@ class EditTools:
             except ValueError: return None
             if not math.isfinite(value) or abs(value)>1e6:return None
             return axis*value
-        origin,ray=self._ray(context,event)
         anchor=self.ed['loc']
+        if getattr(event,"ctrl",False):
+            target=self._foot_from(context,event,False)
+            if target is not None:
+                self.level_from=target[2]
+                return axis*((target[2]-anchor).dot(axis)*self.upm)
+        origin,ray=self._ray(context,event)
         w=origin-anchor; dot=ray.dot(axis); den=1-dot*dot
         if abs(den)<.003: return None
         amount=(axis.dot(w)-dot*ray.dot(w))/den*self.upm
@@ -834,10 +886,13 @@ class EditTools:
             if self.tool=='CUT' and abs(delta.dot(self.n))>1e-4: return Vector((0,0,0)),0,0
             return delta,delta.dot(self.u),delta.dot(self.v)
         p = self._to_plane(context, event)
-        got = self._foot_from(context, event, snap) if event.ctrl and self.tool != "DUP" else None
+        got = self._foot_from(context, event, snap) if event.ctrl else None
         qa, qb = self.pa, self.pb
         if got is not None:
             qa, qb, self.level_from = got
+            if self.tool in ('MOVE','DUP'):
+                target=Vector(self.level_from)*self.upm
+                qa,qb=target.dot(self.u),target.dot(self.v)
         elif p is not None:
             g = Vector(p) * self.upm
             if relative:
@@ -935,6 +990,14 @@ class EditTools:
             self.plan = plan_bevel(parts, i, s1, s2, ed["edge"][0], self.amount, CUTTER_TAG + 1, self.bevel_segments)
             self.actual_segments=min(self.bevel_segments,bevel_segment_limit(s1,s2,self.amount))
             self.edit_text = f"{self.amount:g} | {self.actual_segments} segments" + ("" if self.plan is not None or self.amount <= 0 else "  (too far)")
+        if tool in ('EXTRUDE','HOLLOW') and getattr(self,'workspace_group',None):
+            self.group_plans=(plan_selection_extrude(self.workspace_group,self.amount,offset)
+                if tool=='EXTRUDE' else plan_selection_hollow(self.workspace_group,self.amount))
+            self.plan=([],[]) if self.group_plans else None
+            if self.group_plans:
+                self.edit_lines=[v for _obj,raws,_recs,_parts in self.group_plans for v in edges(raws,upm)]
+                return
+            self.edit_text+=' (not valid for every selected component)'
         if tool=='MOVE' and getattr(self,'workspace_group',None):
             delta=(self._axis_delta(context,event,snap) if getattr(self,'constraint_axis',None) else ed['n']*self.amount) if self.sub=='SIDE' else way
             if delta is None:delta=Vector((0,0,0))
@@ -959,7 +1022,7 @@ class EditTools:
             recs[CUTTER_TAG + 1] = recs.get(ed["found"][1][2], recs[CUTTER_TAG])
         made = []
         try:
-            if tool in ('MOVE','DUP') and getattr(self,'group_plans',None):
+            if tool in ('MOVE','DUP','EXTRUDE','HOLLOW') and getattr(self,'group_plans',None):
                 applied=[]
                 try:
                     for obj,raws,records,original in self.group_plans:

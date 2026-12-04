@@ -133,3 +133,21 @@ In Edit / Add / Brush selection, Convert to Subtract moves the selected source
 brushes into a normal local cutter. It is hidden until Subtract mode and follows
 the usual live cutter updates. Converting every brush retains an empty owner so
 local scope is not silently changed into a global cutter.
+
+
+### Edit cues, snapping and grouped operations
+
+All Edit selection modes show the same dark edge outlines. Vertex mode adds orange
+points at 6.5 pixels (30% larger), with larger selected/hover markers. Drawing and
+active operations continue to suppress unrelated component cues.
+
+Ctrl snaps edge/vertex moves and duplicates to exact geometry targets, including
+positions between grid lines. Axis constraints project the snap onto the allowed
+axis. Typed distances take precedence over snapping.
+
+E extrudes selected faces with a shared distance along each face normal. Coplanar
+faces stay aligned. An explicit X/Y/Z uses the same world displacement for every
+face; an inward or tangent result on any selected face rejects the group. New faces
+retain their source material. Shift+O hollows selected brushes with one thickness,
+rejecting the group if any selected brush is too thin. X deletes selected brushes
+while preserving unselected geometry. Bevel remains a single-edge operation.
