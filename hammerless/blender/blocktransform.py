@@ -18,6 +18,37 @@ def roots(objects):
         if parent is None: result.append(obj)
     return result
 
+
+def _bake_residual(obj, residual, children):
+    """Keep an affine preview when Blender's object TRS loses its shear.
+
+    The residual belongs in private result/source geometry, not in unrelated
+    linked users. Direct children retain the full affine parent relationship;
+    their cutters and hidden fragments keep both their owners and exact motion.
+    GeometryTransaction pins the old meshes until the following recut succeeds.
+    """
+    identity = Matrix.Identity(4)
+    if max(abs(residual[i][j]-identity[i][j]) for i in range(4) for j in range(4)) <= 1e-6:
+        return
+    source = blockcut.source(obj)
+    protected = source is not None and blockcut.protected(obj)
+    for original, is_source in ((obj.data, False), (source, True)):
+        if original is None:
+            continue
+        mesh = original.copy()
+        mesh.use_fake_user = False
+        mesh.transform(residual, shape_keys=True)
+        mesh.update()
+        if is_source:
+            obj[blockcut.UNCUT] = mesh
+        else:
+            obj.data = mesh
+    if source is not None and not protected:
+        obj[blockcut.STAMP] = blockcut.fingerprint(obj)
+    for child, parent_inverse in children.items():
+        child.matrix_parent_inverse = residual @ parent_inverse
+
+
 class TransformSession:
     def __init__(self, objects, kind, upm, grid, mouse, duplicate=False):
         self.objects = roots(objects)
@@ -119,13 +150,28 @@ class TransformSession:
 
     def commit(self, context, duplicate_fn):
         if self.error: raise ValueError(self.error)
+        from .blocktransaction import GeometryTransaction
         previous_active=context.view_layer.objects.active
         previous_selection=list(context.selected_objects)
         targets = duplicate_fn(context,self.objects) if self.duplicate else self.objects
+        transforms = {target:(target.matrix_basis.copy(),
+            {child:child.matrix_parent_inverse.copy() for child in target.children}) for target in targets}
+        # sync may recut nearby solids as well as the transformed roots. Pin
+        # their mesh associations too, so failure after either recut rolls back
+        # the whole operation without a second (possibly failing) repair recut.
+        watched = [obj for obj in context.view_layer.objects if obj is not None and
+            (blockgrid.is_blockout(obj) or blockgrid.is_cutter(obj) or blockcut.source(obj) is not None)]
         try:
-            for original, target in zip(self.objects,targets): target.matrix_world=self.matrix @ self.original[original]
-            context.view_layer.update()
-            blockcut.sync(context)
+            with GeometryTransaction(watched):
+                for original, target in zip(self.objects,targets):
+                    target.matrix_world=self.matrix @ self.original[original]
+                context.view_layer.update()
+                for original, target in zip(self.objects,targets):
+                    desired = self.matrix @ self.original[original]
+                    residual = target.matrix_world.inverted() @ desired
+                    _bake_residual(target, residual, transforms[target][1])
+                context.view_layer.update()
+                blockcut.sync(context)
         except Exception:
             if self.duplicate:
                 import bpy
@@ -144,8 +190,11 @@ class TransformSession:
                 for original in previous_selection:original.select_set(True)
                 context.view_layer.objects.active=previous_active
             else:
-                for obj in self.objects: obj.matrix_world=self.original[obj]
-            context.view_layer.update();blockcut.sync(context)
+                for obj, (basis, children) in transforms.items():
+                    obj.matrix_basis = basis
+                    for child, parent_inverse in children.items():
+                        child.matrix_parent_inverse = parent_inverse
+            context.view_layer.update()
             raise
         blockgrid.touch()
         return targets

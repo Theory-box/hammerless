@@ -42,6 +42,21 @@ def fail(kind, detail):
     fails.setdefault(kind, []).append(detail)
 
 
+def polygon_fixture(d):
+    """Supply the explicit polygon outline required by the drawing tool."""
+    if d.shape == 'POLYGON':
+        d.poly = [(d.a0,d.b0), (d.a1,d.b0), (d.a1,d.b1), (d.a0,d.b1)]
+    return d
+
+
+def expected_volume(d):
+    if d.shape == 'POLYGON':
+        # Independent shoelace area, not another call into decomposition.
+        area = abs(sum(a[0]*b[1]-b[0]*a[1] for a,b in zip(d.poly,d.poly[1:]+d.poly[:1]))) / 2
+        return area * abs(d.h)
+    return sum(p.volume() for p in bs.build(d.shape, *d.layout()[:3], d.sz))
+
+
 def piece_volume(pts, faces):
     """Signed volume by the divergence theorem, faces fanned (their winding as given)."""
     v = 0.0
@@ -105,11 +120,12 @@ for key, _n, _d in bs.SHAPES:
         for L, W, H in SIZES:
             for sa, sb, sh, flip, turn in itertools.product((1, -1), (1, -1), (1, -1), (False, True), (False, True)):
                 d = Drawn(key, n, u, v, 40.0, 16.0, -24.0, 16.0 + sa * L, -24.0 + sb * W, sh * H, upm, sz0, flip, turn)
+                polygon_fixture(d)
                 tag = (key, normal, (L, W, H), sa, sb, sh, flip, turn)
                 if not d.ready():
                     continue
                 vol = check_pieces(tag, d)
-                want = sum(p.volume() for p in bs.build(key, *d.layout()[:3], sz0))
+                want = expected_volume(d)
                 if abs(vol - want) > 1e-3 * max(1.0, want):
                     fail("volume differs from the shape's", (tag, round(vol, 2), round(want, 2)))
 print("STRESS 1a: every shape, 6 surfaces, 10 sizes, all directions:", counts["shapes"], "shapes,", counts["pieces"], "pieces")
@@ -128,6 +144,7 @@ for _ in range(4000):
     L, W, H = (rng.choice((1, 2, 3, 8, 24, 57, 96, 128, 513, 2048)) for _k in range(3))
     d = Drawn(key, n, u, v, 0.0, 0.0, 0.0, L * rng.choice((1, -1)), W * rng.choice((1, -1)), H * rng.choice((1, -1)),
               upm, s, rng.random() < 0.5, rng.random() < 0.5)
+    polygon_fixture(d)
     if d.ready():
         check_pieces((key, (L, W, H), s), d)
 print("STRESS 1b: random sizes and settings:", counts["shapes"] - before, "shapes")
@@ -141,6 +158,7 @@ for key, _n, _d in bs.SHAPES:
         n, u, v = frame_for(Vector(normal))
         for L, W, H, sh, flip in ((96, 64, 128, 1, False), (200, 40, 72, -1, True), (16, 16, 16, 1, True)):
             d = Drawn(key, n, u, v, 0.0, 0.0, 0.0, L, -W, sh * H, upm, sz0, flip, False)
+            polygon_fixture(d)
             obj = add_shape(bpy.context, d)
             if obj is None:
                 fail("no object", (key, normal, L, W, H))
@@ -156,7 +174,7 @@ for key, _n, _d in bs.SHAPES:
             vol = bm.calc_volume(signed=True) * upm ** 3
             ok = all(e.is_manifold for e in bm.edges)
             bm.free()
-            should = sum(p.volume() for p in bs.build(key, *d.layout()[:3], sz0))
+            should = expected_volume(d)
             if not ok or abs(vol - should) > 1e-2 * max(1.0, should):
                 fail("an object isn't closed, or faces inward", (key, normal, L, W, H, round(vol, 1), round(should, 1)))
             bpy.data.objects.remove(obj, do_unlink=True)
@@ -200,6 +218,7 @@ for key, _n, _d in bs.SHAPES:
             cutter = Drawn(key, wn, wu, wv, 0.0, 64, 16, 160, 96, -300, upm, sz0, True, False)
         else:                # overlapping a corner, partly outside
             cutter = Drawn(key, n, u, v, 0.0, 200, 150, 320, 260, 200, upm, sz0)
+        polygon_fixture(cutter)
         before_v = volume(block)
         want = cut_volume(target, cutter)
         nobj = carve_shape(bpy.context, cutter)

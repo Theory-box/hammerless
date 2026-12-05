@@ -60,6 +60,11 @@ try:
     with tempfile.TemporaryDirectory() as folder,patch.object(ops,'game_root',return_value=None),patch.object(ops,'game_content',return_value=None),patch.object(ops,'work_dir',return_value=folder),patch.object(build,'piece_vmf',capture):
         path,report=ops.export_selected(None,bpy.context)
         assert path and not report.errors,report.errors
+    assert lc.exclude,'Selected export did not restore excluded cutter collection'
+    with patch.object(blockcut,'prepare_export',side_effect=ValueError('injected preparation failure')):
+        path,report=ops.export_selected(None,bpy.context)
+    assert path is None and report.errors==['injected preparation failure']
+    assert lc.exclude,'Failed selected export did not restore excluded cutter collection'
     actual=volume(captured[0]);print('SELECTED EXCLUDED CUTTER EXPORT VOLUME',actual,'EXPECTED',384,flush=True)
     lc.exclude=False;bpy.context.view_layer.update()
     assert blockcut.apply(bpy.context,1)==1

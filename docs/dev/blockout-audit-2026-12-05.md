@@ -255,3 +255,63 @@ also lack points in the carving section. This is a test-coverage defect, not
 evidence that properly drawn polygons fail. No other failure category was
 reported. Do not describe this run as a clean full-suite pass or complete polygon
 coverage; valid polygon fixtures still need to replace those cases.
+
+## Implementation and regression follow-up
+
+Implemented in the 0.20.43 preparation branch after John authorized the fixes:
+
+- `blocktransaction` keeps geometry/source meshes and object links recoverable
+  until grouped deletion and recutting succeed. Failure injection after the
+  second commit confirms that the first commit also rolls back; first-recut
+  source allocations no longer leak.
+- Cutter picking directly intersects eligible cutter meshes, including buried
+  and coincident faces, with scope and viewport visibility filters.
+- `blocksession` binds scope to object identity, validates saved preview sources,
+  and watches scene, view-layer and viewport lifetime. Parent/child cleanup also
+  retains native modal classes until Blender releases their callbacks during
+  disable/re-enable. Tests cover immediate re-enable and deferred unregister.
+- Idle overlays refresh after external history, native edits and hiding,
+  including isolated cutters. Stale/hidden selections cannot authorize writes.
+- Rotated world-axis transforms preserve their affine preview by baking only
+  residual shear into private geometry; child parent-inverse compensation and
+  rollback preserve local cutters, hidden fragments and linked users.
+- Brush reconstruction retains smooth/sharp flags; preview fingerprints include
+  those flags. Export Selected shares full-map visibility preparation for local
+  cutters and restores visibility on failure.
+- Polygon stress fixtures now contain valid point lists: 17,280 deterministic
+  shapes, 4,000 random shapes, 162 object roundtrips and 27 carves passed with
+  compile skipped. This is geometry coverage, not an in-game full-map test.
+
+Box selection was explicitly requested in this implementation batch. Empty-space
+drag replaces selection, Shift-drag adds and Ctrl-drag subtracts. Plain component
+drag remains move; cancel restores the selection preceding the gesture. Selection
+is scoped to the active object in Edit mode and excludes hidden objects/fragments.
+It selects through eligible source geometry so a building cross-section includes
+back-side vertices. Source indices distinguish touching brushes with shared
+corners. Face selection uses projected centers; whole brush/object selection uses
+projected surfaces. A front-only option remains future work.
+
+New headless component tests and simulated-input tests cover replacement,
+addition, subtraction, cancellation, object scope, hidden exclusions, and G/X
+movement of a cross-section across touching brushes. Existing selection/polish,
+multi-extrude/hollow, external undo/redo and cutter-mode UI checks also passed.
+The independent reviewers examined the combined selection, transaction, source
+identity, lifecycle, transform, picking and export paths. Their isolated-cutter
+refresh and Local View visibility findings were incorporated in this batch.
+
+Claude's tested jagged/star-cutter fix `7ff6431` is already an ancestor of
+`13b0458` (main on GitHub when checked) and this branch. Installed source was
+compared with the checkout; no unknown installed changes were found after
+accounting for line endings and today's not-yet-installed audit fixes.
+
+The earlier intermittent wall-aligned arch report is still unisolated. The
+passing simple arch controls do not establish that every possible arch setup
+works. No user's map or running Blender session was used for these regressions.
+
+Final release checks: `tests/blender/run_tests.py` passed 87/87 on both Blender
+4.4.3 and 4.5. Core tests passed 230 cases with native code (2 skipped) and the
+Python fallback (6 skipped). After the final identity-cache optimization, the
+session, renamed-owner and external-history tests passed again. Box-selection
+UI, affine-transform and shading regressions also passed on 4.5. The rotated
+click/box identity regression now derives tolerance from `blockcut.SNAP`
+(1/1024 game unit), and confirms adjacent source-grid corners stay distinct.

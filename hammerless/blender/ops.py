@@ -665,11 +665,8 @@ def export_selected(op, context) -> tuple[str | None, Report]:
     s = context.scene.hammerless
     rep = Report()
     from . import blockcut
-    try:
-        blockcut.prepare_export(context)
-    except ValueError as ex:
-        rep.errors.append(str(ex))
-        return None, rep
+    from .buildvisibility import map_visibility
+    # Capture the user's selection before revealing excluded map collections.
     names = selection_family(context)
     if not names:
         rep.errors.append("Nothing is selected")
@@ -678,12 +675,18 @@ def export_selected(op, context) -> tuple[str | None, Report]:
     gamedir = os.path.join(root, "left4dead2") if root else None
     content = game_content(root)
     base = None
-    with only_objects(names):
-        ir, mats = extract_scene(context, rep, gamedir, content, defer_textures=True)
-        if not rep.errors and vmfimport.imported(context.scene):
-            writer = VMFWriter()
-            doc, world, ents = vmfimport.rebuild(context, writer, mats, rep)
-            base = (doc, world, ents, writer)
+    with map_visibility(context):
+        try:
+            blockcut.prepare_export(context)
+        except ValueError as ex:
+            rep.errors.append(str(ex))
+            return None, rep
+        with only_objects(names):
+            ir, mats = extract_scene(context, rep, gamedir, content, defer_textures=True)
+            if not rep.errors and vmfimport.imported(context.scene):
+                writer = VMFWriter()
+                doc, world, ents = vmfimport.rebuild(context, writer, mats, rep)
+                base = (doc, world, ents, writer)
     if rep.errors:
         return None, rep
     write_textures(mats.texture_writes, rep)

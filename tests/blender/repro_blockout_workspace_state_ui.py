@@ -189,9 +189,20 @@ elif scenario=='rename':
     steps += [lambda:check(ws.active.owner()==state['original'],'rename does not retarget Edit scope')]
     steps += click(16,16,64) + click(48,16,64) + click(48,48,64) + click(32,32,96)
     steps += [lambda:check(len(state['other'].data.vertices)==8,'drawing does not mutate name replacement')]
+    steps += [lambda:check(len(state['original'].data.vertices)==16,'drawing still appends to renamed original')]
 elif scenario=='hide':
     steps += [lambda:state['original'].hide_set(True)] + [lambda:None]*4
     steps += [lambda:check(ws.active.edit_edges==expected_edges(),'native hide invalidates Edit outlines')]
+elif scenario=='isolated-cutter':
+    def make_isolated_cutter():
+        blockgrid.make_cutter(state['original'])
+        ws.active.subtract=True
+        ws.active.rebuild_dim(bpy.context)
+    steps += [make_isolated_cutter]+[lambda:None]*3
+    steps += [lambda:setattr(state['original'].location,'z',10),lambda:bpy.context.view_layer.update()]+[lambda:None]*4
+    steps += [lambda:check(ws.active.edit_edges==expected_edges(),'isolated native cutter move refreshes Edit outlines')]
+    steps += [lambda:state['original'].hide_set(True)]+[lambda:None]*4
+    steps += [lambda:check(ws.active.edit_edges==[],'isolated hidden cutter leaves no Edit outlines')]
 elif scenario=='transform':
     steps += [lambda:setattr(state['original'].location,'x',5),lambda:bpy.context.view_layer.update()] + [lambda:None]*4
     steps += [lambda:check(ws.active.edit_edges==expected_edges(),'native transform invalidates Edit outlines')]

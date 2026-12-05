@@ -48,7 +48,7 @@ from mathutils import Vector
 from mathutils.geometry import intersect_line_plane
 
 from ..core import blockshapes as bs
-from . import blockcut, blockedit, blockgrid
+from . import blockcut, blockedit, blockgrid, blocksession
 
 GRIDS = (1, 2, 4, 8, 16, 32, 64, 128)
 MAX_HEIGHT = 16384.0          # (game units: half the height of a Source map)
@@ -436,7 +436,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.area is not None and context.area.type == "VIEW_3D" and context.mode == "OBJECT"
+        return blocksession.enabled() and context.area is not None and context.area.type == "VIEW_3D" and context.mode == "OBJECT"
 
     # ------------------------------------------------------------ the surface under the mouse
     def _mouse(self, event):
@@ -978,6 +978,8 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         self.menu_event=None
         self.workspace_complete = False
         self.tool = self.workspace_edit or self.tool
+        self.scope_uid = blocksession.identity(bpy.data.objects.get(self.workspace_scope)) if self.workspace_scope else None
+        self.scope_required = bool(self.workspace_scope)
         self.sub = self.workspace_sub if self.workspace_edit else "SIDE" # (what Move moves: a SIDE, an EDGE, a CORNER)
         self.sticky = self.mode                    # (ADD, or CARVE: cutter mode. A tap of Ctrl switches)
         self.tap = None                            # (Ctrl went down: when, and where the mouse was)
@@ -997,11 +999,17 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         if _draw["text"] is None:
             _draw["text"] = bpy.types.SpaceView3D.draw_handler_add(_draw_text, (), "WINDOW", "POST_PIXEL")
         blockgrid.watch(True)
+        blocksession.start(self, context)
         context.window_manager.modal_handler_add(self)
         self._status(context)
         return {"RUNNING_MODAL"}
 
     def _start_over(self):
+        self.preview_sources=[]
+        target = blocksession.resolve_object(getattr(self, 'scope_uid', None))
+        self.scope_snapshot = blocksession.snapshot(target, bpy.context) if target is not None else None
+        if target is not None:
+            self.workspace_scope = target.name
         self.workspace_group=[]
         self.group_plans=None
         self.constraint_axis = None
@@ -1112,12 +1120,17 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         context.area.tag_redraw()
 
     def _end(self, context):
+        valid_context = blocksession.context_valid(self, context)
+        blocksession.stop(self)
+        if _draw['op'] is not self:
+            return
         _draw["op"] = None
-        if self.workspace_draw or self.workspace_edit: context.workspace.status_text_set(None)
-        if (self.workspace_draw or self.workspace_edit) and blockworkspace.active is not None:
-            blockworkspace.active.visibility(context)
-        else:
-            blockgrid.show_cutters(context, False)
+        if context.workspace is not None and (self.workspace_draw or self.workspace_edit): context.workspace.status_text_set(None)
+        if valid_context:
+            if (self.workspace_draw or self.workspace_edit) and blockworkspace.active is not None:
+                blockworkspace.active.visibility(context)
+            else:
+                blockgrid.show_cutters(context, False)
         for key in ("handler", "text"):
             if _draw[key] is not None:
                 bpy.types.SpaceView3D.draw_handler_remove(_draw[key], "WINDOW")
@@ -1129,21 +1142,36 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
 
     def cancel(self, context):
         self._end(context)
+        blocksession.retired(self)
 
     def modal(self, context, event):
+        if not blocksession.is_current(self):
+            blocksession.retired(self)
+            return {'CANCELLED'}
         try:
             result = self._modal(context, event)
             if self.workspace_complete:
                 self._end(context)
+                blocksession.retired(self)
                 return {'CANCELLED'}  # The edit already pushed its undo step.
+            if result & {'CANCELLED', 'FINISHED'}:
+                blocksession.retired(self)
             return result
         except Exception as ex:                        # (never left half on: the overlay and header go)
             self._end(context)
+            blocksession.retired(self)
             from .ops import error_text
             self.report({"ERROR"}, error_text("Draw Shape", ex))
             return {"CANCELLED"}
 
     def _modal(self, context, event):
+        if not blocksession.context_valid(self, context):
+            self._end(context)
+            return {'CANCELLED'}
+        if getattr(self, 'stage', '') == 'EDIT' and event.type == 'TIMER' and not blocksession.preview_valid(self, context):
+            self.report({'WARNING'}, 'The edited geometry changed or is hidden; select it again')
+            self._end(context)
+            return {'CANCELLED'}
         if self.workspace_draw or self.workspace_edit:
             # Child modal handlers run before the parent. Scope all input here,
             # not just right-click, so sidebar/editor interactions stay native.
@@ -1513,6 +1541,8 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             workspace.toggle_subtract(context)
             owner=workspace.owner()
             self.workspace_scope=owner.name if owner else ''
+            self.scope_uid=blocksession.identity(owner)
+            self.scope_required=owner is not None
             self.sticky='CARVE' if workspace.subtract else 'ADD'
         else:
             self.sticky='ADD' if self.sticky=='CARVE' else 'CARVE'
@@ -1586,6 +1616,17 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         return {"RUNNING_MODAL"}
 
     # ------------------------------------------------------------ the result
+    def _edit_begin(self, context):
+        super()._edit_begin(context)
+        blocksession.capture_preview(self, context)
+
+    def _edit_apply(self, context):
+        if not blocksession.context_valid(self, context) or not blocksession.preview_valid(self, context):
+            self.report({'WARNING'}, 'The edited geometry changed or is hidden; select it again')
+            self.workspace_complete = True
+            return
+        super()._edit_apply(context)
+
     def _material(self):
         if self.hit_obj is not None and self.hit_obj.type == "MESH" and self.hit_index >= 0:
             me = self.hit_obj.data
@@ -1596,6 +1637,17 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         return None
 
     def _place(self, context):
+        target = blocksession.resolve_object(getattr(self, 'scope_uid', None))
+        if not blocksession.context_valid(self, context):
+            self._end(context)
+            return {'CANCELLED'}
+        if getattr(self, 'scope_required', False):
+            if (not blocksession.target_valid(target, context)
+                    or not blocksession.snapshot_matches(target, self.scope_snapshot, context)):
+                self.report({'WARNING'}, 'The editing object changed or is hidden; select it again')
+                self._end(context)
+                return {'CANCELLED'}
+            self.workspace_scope = target.name
         drawn, mat = self._drawn(), self._material()
         if drawn is None or not drawn.ready() or not drawn.pieces():
             # (nothing to place: e.g. a wall drawn as a line, then switched to a block)
@@ -1609,7 +1661,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                 self.made += 1
                 try:
                     if self.workspace_scope:
-                        target = bpy.data.objects.get(self.workspace_scope)
+                        target = blocksession.resolve_object(self.scope_uid)
                         if target is None: raise ValueError('The editing object was deleted')
                         blockworkspace.append_shape(target, obj, self.upm)
                         obj = target
@@ -1625,7 +1677,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             if obj is not None:
                 blockgrid.make_cutter(obj)
                 if self.workspace_scope:
-                    target = bpy.data.objects.get(self.workspace_scope)
+                    target = blocksession.resolve_object(self.scope_uid)
                     if target is None or blockgrid.is_cutter(target):
                         me = obj.data; bpy.data.objects.remove(obj, do_unlink=True)
                         if me.users == 0: bpy.data.meshes.remove(me)
@@ -2032,14 +2084,15 @@ CLASSES += blockworkspace.CLASSES
 
 
 def register():
-    for c in CLASSES:
-        bpy.utils.register_class(c)
+    blocksession.register_classes(CLASSES)
     bpy.types.Scene.hl_blockout = bpy.props.PointerProperty(type=HL_BlockoutSettings)
     blockcut.register()
     blockgrid.register()
 
 
 def unregister():
+    if _draw['op'] is not None:
+        _draw['op']._end(bpy.context)
     if blockworkspace.active is not None:
         blockworkspace.active.finish(bpy.context)
     blockgrid.unregister()
@@ -2050,5 +2103,4 @@ def unregister():
             _draw[key] = None
     if hasattr(bpy.types.Scene, "hl_blockout"):
         del bpy.types.Scene.hl_blockout
-    for c in reversed(CLASSES):
-        bpy.utils.unregister_class(c)
+    blocksession.unregister_classes(CLASSES)

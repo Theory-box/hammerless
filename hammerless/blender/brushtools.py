@@ -17,10 +17,11 @@ CONVEX_EPS = 0.05               # (game units: a vertex this far outside a face'
 
 class _Side:
     """Where a face came from: its material, its UV mapping (world point -> uv), whether its texture was painted."""
-    __slots__ = ("material", "uv", "painted")
+    __slots__ = ("material", "uv", "painted", "smooth", "sharp_tags")
 
-    def __init__(self, material, uv, painted):
+    def __init__(self, material, uv, painted, smooth=False, sharp_tags=()):
         self.material, self.uv, self.painted = material, uv, painted
+        self.smooth, self.sharp_tags = smooth, frozenset(sharp_tags)
 
 
 def _uv_map(pts, uvs):
@@ -73,6 +74,7 @@ def read_brushes(obj, scale: float, tag0: int = 0, records=None, mesh=None, snap
             world = {v: (mw @ v.co) * scale for v in verts}
             if snap > 0.0:
                 world = {v: Vector([round(k / snap) * snap for k in p]) for v, p in world.items()}
+            tags={face:tag0+len(records)+i for i,face in enumerate(part)}
             for f in part:
                 pts = [world[v] for v in f.verts]
                 pl = None
@@ -81,14 +83,20 @@ def read_brushes(obj, scale: float, tag0: int = 0, records=None, mesh=None, snap
                     if pl is not None:
                         break
                 if pl is None:
+                    # Reserve this tag even for a degenerate face so later
+                    # source records cannot collide with its neighbours.
+                    records[tags[f]]=_Side(None,None,False)
                     continue
                 if mw.determinant() < 0:
                     pl = (tuple(-c for c in pl[0]), -pl[1], 0)
-                tag = tag0 + len(records)
+                tag = tags[f]
                 uvs = [Vector(lp[uv].uv) for lp in f.loops] if uv is not None else None
                 records[tag] = _Side(slots[f.material_index] if f.material_index < len(slots) else None,
                                      _uv_map(pts, uvs) if uvs else None,
-                                     bool(f[painted]) if painted is not None else False)
+                                     bool(f[painted]) if painted is not None else False,
+                                     f.smooth,
+                                     [tags.get(other) for edge in f.edges if not edge.smooth
+                                      for other in (list(face for face in edge.link_faces if face!=f) or [None])])
                 sides.append((pl[0], pl[1], tag))
                 raw.sides.append((pl[0], pl[1], tag))
                 raw.faces.append([tuple(p) for p in (reversed(pts) if mw.determinant() < 0 else pts)])
@@ -113,6 +121,7 @@ def write_brushes(obj, pieces, records, scale: float, mesh=None) -> None:
     bm = bmesh.new()
     uv = bm.loops.layers.uv.new("UVMap") if records and any(r.uv for r in records.values()) else None
     painted = bm.faces.layers.int.new(PAINTED) if any(r.painted for r in records.values()) else None
+    face_tags={}
     flip = obj.matrix_world.determinant() < 0
     for piece in pieces:
         cache = {}
@@ -134,6 +143,8 @@ def write_brushes(obj, pieces, records, scale: float, mesh=None) -> None:
             except ValueError:            # (a face already there: a coplanar duplicate)
                 continue
             rec = records.get(tag)
+            face_tags[f]=tag
+            f.smooth=bool(rec and rec.smooth)
             mat = rec.material if rec is not None else None
             if mat is not None and mat not in slot_of:
                 me.materials.append(mat)
@@ -144,6 +155,15 @@ def write_brushes(obj, pieces, records, scale: float, mesh=None) -> None:
                     lp[uv].uv = rec.uv((obj.matrix_world @ lp.vert.co) * scale)
             if painted is not None and rec is not None:
                 f[painted] = 1 if rec.painted else 0
+    for edge in bm.edges:
+        edge.smooth=True
+        linked=list(edge.link_faces)
+        for face in linked:
+            rec=records.get(face_tags[face])
+            others=[face_tags[f] for f in linked if f!=face] or [None]
+            if rec is not None and any(tag in rec.sharp_tags for tag in others):
+                edge.smooth=False
+                break
     bm.normal_update()
     bm.to_mesh(me)
     bm.free()

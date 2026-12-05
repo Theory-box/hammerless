@@ -211,6 +211,8 @@ def cast(context, dg, origin, direction, kind: str = "SOLID", accept=None):
     past the cutters (they are not there to draw on); kind "CUTTER": past everything but the cutters."""
     from mathutils import Vector
     origin, direction = Vector(origin), Vector(direction)
+    if kind == "CUTTER":
+        return _cast_cutters(context, dg, origin, direction, accept)
     got = (False, None, None, -1, None, None)
     for _ in range(64):
         got = context.scene.ray_cast(dg, origin, direction)
@@ -227,6 +229,46 @@ def cast(context, dg, origin, direction, kind: str = "SOLID", accept=None):
             return got
         origin = Vector(loc) + direction.normalized() * 1e-4
     return (False, got[1], got[2], -1, None, got[5])
+
+
+def _cast_cutters(context, dg, origin, direction, accept):
+    """Pick cutter geometry directly, including faces coincident with a cut wall.
+
+    Advancing a scene ray past rejected solid faces also skips the cutter face
+    that made the hole. Each accepted cutter instead gets the original ray.
+    Distances and normals are compared in world space, including scaled parents.
+    """
+    from . import blocksession
+    direction = direction.normalized()
+    best = (False, None, None, -1, None, None)
+    distance = float('inf')
+    for obj in context.view_layer.objects:
+        if not is_cutter(obj) or obj.get('hl_hidden_brush') is not None or not blocksession._visible(obj, context):
+            continue
+        if accept is not None and not accept(obj):
+            continue
+        evaluated = obj.evaluated_get(dg)
+        matrix = evaluated.matrix_world.copy()
+        try:
+            inverse = matrix.inverted()
+        except ValueError:
+            continue
+        local_direction = (inverse.to_3x3() @ direction).normalized()
+        local_origin = inverse @ origin
+        for _ in range(64):
+            hit, loc, normal, index = evaluated.ray_cast(local_origin, local_direction)
+            if not hit:
+                break
+            world = matrix @ loc
+            if 0 <= index < len(evaluated.data.polygons) and evaluated.data.polygons[index].hide:
+                local_origin = inverse @ (world + direction * 1e-4)
+                continue
+            along = (world-origin).dot(direction)
+            if 0 <= along < distance:
+                distance = along
+                best = (True, world, (inverse.transposed().to_3x3() @ normal).normalized(), index, obj, matrix)
+            break
+    return best
 
 
 def major_for(grid: float) -> float:

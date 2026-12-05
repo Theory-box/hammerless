@@ -25,19 +25,27 @@ try:
     bpy.context.view_layer.update()
     for obj in bpy.context.selected_objects:obj.select_set(False)
     cutter.select_set(True);bpy.context.view_layer.objects.active=cutter
+    fingerprints={obj:blockcut.fingerprint(obj) for obj in (wall,cutter)}
+    source=blockcut.source(wall);meshes=set(bpy.data.meshes)
+    reports=[]
     area=SimpleNamespace(tag_redraw=lambda:None)
     context=SimpleNamespace(mode='OBJECT',area=area,region=SimpleNamespace(type='WINDOW'),scene=bpy.context.scene,view_layer=bpy.context.view_layer,selected_objects=[cutter])
     fake=SimpleNamespace(child=False,area=area,transform=None,owner_name='',owner=lambda:None,
         pending='DELETE',ctrl_down=None,drag_start=None,component='BRUSH',selected_hit=None,
         selections=[],subtract=True,accepts=blockgrid.is_cutter,clear_selection=lambda:None,
-        rebuild_dim=lambda ctx:None,selection_visuals=lambda ctx:None,status=lambda:None,report=lambda *args:None)
+        rebuild_dim=lambda ctx:None,visibility=lambda ctx:None,selection_visuals=lambda ctx:None,
+        status=lambda:None,report=lambda kind,text:reports.append((kind,text)))
     event=SimpleNamespace(type='NONE',value='NOTHING',ctrl=False,alt=False,shift=False,oskey=False)
     ws.active=fake
-    failure=None
-    try:ws.HL_OT_shape_workspace._modal(fake,context,event)
-    except ValueError as ex:failure=str(ex)
+    try:result=ws.HL_OT_shape_workspace._modal(fake,context,event)
     finally:ws.active=None
+    failure=next((text for kind,text in reports if 'WARNING' in kind),None)
     print('DELETE_FAILURE',repr(failure),'CUTTER_SURVIVES','cutter' in bpy.data.objects,flush=True)
-    assert failure and 'cutter' in bpy.data.objects,'Failed delete removed the cutter without rollback'
+    assert result=={'RUNNING_MODAL'} and failure,reports
+    assert 'cutter' in bpy.data.objects,'Failed delete removed the cutter without rollback'
+    assert cutter.name in bpy.context.view_layer.objects and cutter.select_get()
+    assert bpy.context.view_layer.objects.active==cutter
+    assert all(blockcut.fingerprint(obj)==fingerprint for obj,fingerprint in fingerprints.items())
+    assert blockcut.source(wall)==source and set(bpy.data.meshes)==meshes
 except Exception:traceback.print_exc();sys.stdout.flush();os._exit(1)
 os._exit(0)

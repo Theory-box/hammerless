@@ -72,11 +72,14 @@ def write(obj, pieces, recs, upm: float) -> None:
     if blockcut.protected(obj):
         raise ValueError('Apply Cutters first to preserve edits to ' + obj.name)
     pieces = [p for p in pieces if p is not None]
-    original, source = obj.data, blockcut.source(obj)
-    working = original.copy(); obj.data = working
-    src = source.copy() if source is not None else None
-    if src is not None: obj[blockcut.UNCUT] = src
-    try:
+    from .blocktransaction import GeometryTransaction
+    with GeometryTransaction([obj]):
+        source = blockcut.source(obj)
+        obj.data = obj.data.copy(); obj.data.use_fake_user=False
+        src = source.copy() if source is not None else None
+        if src is not None:
+            src.use_fake_user=False
+            obj[blockcut.UNCUT] = src
         if blockgrid.is_cutter(obj):
             before = blockcut.box(obj)
             write_brushes(obj, pieces, recs, upm)
@@ -84,18 +87,6 @@ def write(obj, pieces, recs, upm: float) -> None:
         else:
             write_brushes(obj, pieces, recs, upm, mesh=src)
             blockcut.recut(bpy.context, upm, objs=[obj])
-    except Exception:
-        obj.data = original
-        if source is not None: obj[blockcut.UNCUT] = source
-        elif blockcut.UNCUT in obj: del obj[blockcut.UNCUT]
-        blockgrid.touch()
-        raise
-    finally:
-        for me in (original, source, working, src):
-            if me is not None:
-                try:
-                    if me.users == 0: bpy.data.meshes.remove(me)
-                except ReferenceError: pass
     blockgrid.touch()
 
 
@@ -753,6 +744,8 @@ class EditTools:
         dg = context.evaluated_depsgraph_get()
         forced = getattr(self, 'workspace_pick', None)
         self.workspace_pick = None
+        source_index=getattr(self,'workspace_piece',None) if forced else None
+        self.workspace_piece=None
         hit, loc, normal, index, obj, matrix = forced or blockgrid.cast(context, dg, origin, direction, self._kind(), self._mine)
         if not hit or not self._mine(obj):
             if hit and obj is not None:
@@ -764,9 +757,17 @@ class EditTools:
             self.edit_text = 'Result edited: Apply Cutters first to keep your edits'
             return
         parts, recs = brushes(obj, upm)
+        pick_parts=parts
+        if type(source_index) is int:
+            if not 0<=source_index<len(parts):
+                self.edit_text='Selected source brush changed; select it again'
+                return
+            # Keep full source indices and full geometry in the edit plan, but
+            # never resolve a shared vertex/edge onto a neighbouring brush.
+            pick_parts=[(sides,convex and i==source_index,raw) for i,(sides,convex,raw) in enumerate(parts)]
         n = Vector(normal).normalized()
         d = (Vector(loc) * upm).dot(n)
-        if blockcut.source(obj) is not None and self.tool not in ('HOLLOW', 'DUP', 'CUT') and find_piece(parts, n, d, Vector(loc)*upm) is None:
+        if blockcut.source(obj) is not None and self.tool not in ('HOLLOW', 'DUP', 'CUT') and find_piece(pick_parts, n, d, Vector(loc)*upm) is None:
             self.edit_text = 'Cut-created face: edit its cutter (tap Ctrl), or Apply Cutters first'
             return
         hot = {"obj": obj, "loc": Vector(loc), "n": n, "d": d, "parts": parts, "recs": recs}
@@ -774,7 +775,7 @@ class EditTools:
         pts = [matrix @ me.vertices[i].co for i in me.polygons[index].vertices] if 0 <= index < len(me.polygons) else []
         tool = self.tool
         if tool == "MOVE" and self.sub == "SIDE":
-            found = find_piece(parts, n, d, Vector(loc)*upm)
+            found = find_piece(pick_parts, n, d, Vector(loc)*upm)
             if found is None: return
             hot['index'] = found[0]
             mine = [raw for i,(sides, convex, raw) in enumerate(parts)
@@ -785,7 +786,7 @@ class EditTools:
                 return
         elif tool in ("HOLLOW", "DUP"):
             if tool in ('DUP','HOLLOW') and getattr(self, 'workspace_scope', ''):
-                found = find_piece(parts, n, d, Vector(loc) * upm)
+                found = find_piece(pick_parts, n, d, Vector(loc) * upm)
                 if found is None: return
                 hot['index']=found[0]
                 hot['dup_parts'] = [parts[found[0]][2]]
@@ -793,8 +794,8 @@ class EditTools:
             else:
                 lines = edges([raw for _s, _c, raw in parts], upm)
         elif tool == "CUT":
-            found = find_piece(parts, n, d, Vector(loc)*upm)
-            brush_index = found[0] if found is not None else next((i for i,(sides,convex,_raw) in enumerate(parts)
+            found = find_piece(pick_parts, n, d, Vector(loc)*upm)
+            brush_index = found[0] if found is not None else next((i for i,(sides,convex,_raw) in enumerate(pick_parts)
                 if convex and _inside(sides,Vector(loc)*upm)),None)
             if brush_index is None:
                 self.edit_text='No editable source brush at this point'
@@ -805,14 +806,14 @@ class EditTools:
             hot["a"], hot["b"] = a, b
             lines = []
         elif tool == "MOVE" and self.sub == "BRUSH":
-            found = find_piece(parts, n, d, Vector(loc) * upm)
+            found = find_piece(pick_parts, n, d, Vector(loc) * upm)
             if found is None:
                 return
             hot["index"] = found[0]
             hot["a"], hot["b"] = self._face_frame(context, event, obj, index, normal, loc, snap)
             lines = edges([parts[found[0]][2]], upm)
         elif tool in ("EXTRUDE", "INSET"):
-            found = find_piece(parts, n, d, Vector(loc) * upm)
+            found = find_piece(pick_parts, n, d, Vector(loc) * upm)
             if found is None:
                 return
             hot["found"] = found
@@ -828,7 +829,7 @@ class EditTools:
                     self.edit_text = "nearer a corner"
                     return
                 at = corner[1] * upm
-                found = find_piece(parts, n, d, at)
+                found = find_piece(pick_parts, n, d, at)
                 if found is None:
                     return
                 hot["index"], hot["points"] = found[0], [at]
@@ -841,7 +842,7 @@ class EditTools:
                     self.edit_text = "nearer an edge"
                     return
                 e0, e1 = edge[1] * upm, edge[2] * upm
-                found = find_edge(parts, n, d, e0, e1)
+                found = find_edge(pick_parts, n, d, e0, e1)
                 if found is None:
                     self.edit_text = "that edge cannot be " + ("bevelled" if tool == "BEVEL" else "moved")
                     return

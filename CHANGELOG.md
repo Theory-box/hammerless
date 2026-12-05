@@ -2,7 +2,18 @@
 
 ## Unreleased
 
+## 0.20.43 (test release, 2026-12-05)
+
+- Drag empty space to box-select objects or Edit components. Shift-drag adds; Ctrl-drag removes; right-click/Esc cancels. Edit selection stays inside the current owner, reaches back-side components of visible brushes, and excludes hidden brushes. Plain component dragging still moves the component. Shared corners retain their separate source brushes when moving a selected cross-section.
+- Fixed cutter picking through coincident solid faces. Object-level Subtract shows eligible global and local cutters; scoped Edit limits selection to its owner's cutters. Modified Ctrl shortcuts no longer toggle Add/Subtract.
+- Undo/redo and native visibility/geometry changes refresh Edit outlines. Renaming an owner cannot redirect edits to another object. Hidden, excluded or externally changed selections/previews are rejected before committing stale geometry.
+- Switching scenes/view layers, closing a viewport, and disabling/re-enabling the add-on clean up workspace and drawing sessions safely.
+- Group deletion and cutter recuts roll back together on failure, without losing objects or leaking source meshes. Brush reconstruction preserves smooth faces and sharp edges.
+- World-axis scaling of rotated shapes commits the geometry shown in its preview, including owned cutters and hidden fragments. Duplicating ownership groups preserves child parent transforms.
+- Export Selected includes the selected solids' excluded local cutters, matching full-map preparation, and restores visibility even on export failure.
 - Fixed stale Edit-mode cutter outlines when continuous drawing switches from Subtract to Add. Scope changes now refresh cached edges and selection visuals immediately.
+
+Known limits: box selection selects through visible brushes; there is no front-only toggle yet. Face boxes select face centers. Inset remains single-face/convex-brush only. The earlier intermittent Edit-mode arch confirmation report remains unisolated; existing wall-aligned tests pass. Brush Tools remains available.
 
 ## 0.20.42 (test release, 2026-12-03)
 

@@ -31,14 +31,17 @@ try:
     ws.append_shape(a,cube('third',(8,0,0),(2,2,2)),1)
     picks=[dict(hit=(a.name,(x,0,1),(0,0,1))) for x in (0,4)]
     area=SimpleNamespace(tag_redraw=lambda:None)
-    context=SimpleNamespace(mode='OBJECT',area=area,region=SimpleNamespace(type='WINDOW'),scene=bpy.context.scene,view_layer=bpy.context.view_layer)
+    context=SimpleNamespace(mode='OBJECT',area=area,region=SimpleNamespace(type='WINDOW'),scene=bpy.context.scene,
+        view_layer=bpy.context.view_layer,selected_objects=list(bpy.context.selected_objects))
+    reports=[]
     fake=SimpleNamespace(child=False,area=area,transform=None,owner_name=a.name,owner=lambda:a,
         pending='DELETE',ctrl_down=None,drag_start=None,component='BRUSH',selected_hit=picks[-1]['hit'],
         selections=picks,subtract=False,accepts=lambda obj:obj==a,clear_selection=lambda:None,
-        rebuild_dim=lambda ctx:None,status=lambda:None,report=lambda *args:None)
+        rebuild_dim=lambda ctx:None,visibility=lambda ctx:None,selection_visuals=lambda ctx:None,
+        status=lambda:None,report=lambda kind,text:reports.append((kind,text)))
     event=SimpleNamespace(type='NONE',value='NOTHING',ctrl=False,alt=False,shift=False,oskey=False)
     previous=ws.active;ws.active=fake
-    try:ws.HL_OT_shape_workspace._modal(fake,context,event)
+    try:assert ws.HL_OT_shape_workspace._modal(fake,context,event)=={'RUNNING_MODAL'}
     finally:ws.active=previous
     remaining=blockcut.read(a,1)[0]
     assert len(remaining)==1 and abs(remaining[0][2].volume()-8)<.01
@@ -50,12 +53,13 @@ try:
     hidden=blockedit.hide_parts(a,[index],1)
     fake.pending='DELETE';fake.selections=[dict(hit=(a.name,(12,0,1),(0,0,1)))];fake.selected_hit=fake.selections[0]['hit']
     ws.active=fake
-    try:ws.HL_OT_shape_workspace._modal(fake,context,event)
+    try:assert ws.HL_OT_shape_workspace._modal(fake,context,event)=={'RUNNING_MODAL'}
     finally:ws.active=previous
     assert a.name in bpy.data.objects and hidden.name in bpy.data.objects and hidden.hide_get()
     assert len(a.data.vertices)==0
     blockedit.show_all(bpy.context,1,[hidden])
     assert len(blockcut.read(a,1)[0])==1
+    assert not reports,reports
     print('MULTI DELETE PASS: selected two removed, third preserved',flush=True)
 except Exception:traceback.print_exc();sys.stdout.flush();os._exit(1)
 os._exit(0)

@@ -64,7 +64,8 @@ def fingerprint(obj):
     h = hashlib.sha256()
     for data, field, width, dtype in ((me.vertices, 'co', 3, np.float32),
             (me.loops, 'vertex_index', 1, np.int32), (me.polygons, 'loop_total', 1, np.int32),
-            (me.polygons, 'material_index', 1, np.int32)):
+            (me.polygons, 'material_index', 1, np.int32),
+            (me.polygons, 'use_smooth', 1, np.bool_), (me.edges, 'use_edge_sharp', 1, np.bool_)):
         a = np.empty(len(data)*width, dtype=dtype); data.foreach_get(field, a); h.update(a.tobytes())
     for uv in me.uv_layers:
         a = np.empty(len(uv.data)*2, np.float32); uv.data.foreach_get('uv', a)
@@ -313,8 +314,10 @@ def _commit(plan, upm):
     src = source(obj)
     if obj.data.users > 1:                             # (linked duplicates: only this one is cut)
         obj.data = obj.data.copy()
+        obj.data.use_fake_user = False
     if src is None:
         src = obj.data.copy()
+        src.use_fake_user = False
         src.name = obj.data.name + ".uncut"
         obj[UNCUT] = src
     write_brushes(obj, result, recs, upm)
@@ -327,8 +330,10 @@ def _commit(plan, upm):
 
 
 def recut_object(obj, upm: float, every) -> bool:
+    from .blocktransaction import GeometryTransaction
     plan = _plan(obj, upm, every)
-    return _commit(plan, upm) if plan else False
+    if not plan:return False
+    with GeometryTransaction([obj]):return _commit(plan, upm)
 
 
 def recut(context, upm: float, boxes=None, objs=None) -> int:
@@ -345,7 +350,10 @@ def recut(context, upm: float, boxes=None, objs=None) -> int:
         plan = _plan(obj, upm, every)
         if plan: plans.append(plan)
     # Validate every subtraction before touching any source/result mesh.
-    for plan in plans: _commit(plan, upm)
+    if not plans:return 0
+    from .blocktransaction import GeometryTransaction
+    with GeometryTransaction([plan[0] for plan in plans]):
+        for plan in plans: _commit(plan, upm)
     if plans:
         blockgrid.touch()
     return len(plans)

@@ -24,18 +24,22 @@ try:
     names=[c.name for c in cutters]
     picks=[dict(hit=(c.name,(x,0,8),(0,0,1))) for c,x in zip(cutters,(-10,10))]
     area=SimpleNamespace(tag_redraw=lambda:None)
-    ctx=SimpleNamespace(mode='OBJECT',area=area,region=SimpleNamespace(type='WINDOW'),scene=bpy.context.scene,view_layer=bpy.context.view_layer)
+    ctx=SimpleNamespace(mode='OBJECT',area=area,region=SimpleNamespace(type='WINDOW'),scene=bpy.context.scene,
+        view_layer=bpy.context.view_layer,selected_objects=list(bpy.context.selected_objects))
+    reports=[]
     fake=SimpleNamespace(child=False,area=area,transform=None,owner_name=wall.name,owner=lambda:wall,
         pending='DELETE',ctrl_down=None,drag_start=None,component='BRUSH',selected_hit=picks[-1]['hit'],
         selections=picks,subtract=True,accepts=lambda o:ws.in_scope(o,wall,True),clear_selection=lambda:None,
-        rebuild_dim=lambda ctx:None,status=lambda:None,report=lambda *args:None)
+        rebuild_dim=lambda ctx:None,visibility=lambda ctx:None,selection_visuals=lambda ctx:None,
+        status=lambda:None,report=lambda kind,text:reports.append((kind,text)))
     event=SimpleNamespace(type='NONE',value='NOTHING',ctrl=False,alt=False,shift=False,oskey=False)
     ws.active=fake
-    try:ws.HL_OT_shape_workspace._modal(fake,ctx,event)
+    try:assert ws.HL_OT_shape_workspace._modal(fake,ctx,event)=={'RUNNING_MODAL'}
     finally:
         ws.active=None
         print('CUTTERS REMAINING',[name for name in names if name in bpy.data.objects],flush=True)
     assert not any(name in bpy.data.objects for name in names)
+    assert not reports,reports
     bm=bmesh.new();bm.from_mesh(wall.data)
     try:assert abs(abs(bm.calc_volume())-10000)<.02
     finally:bm.free()

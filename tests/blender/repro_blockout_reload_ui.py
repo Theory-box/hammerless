@@ -14,6 +14,8 @@ hammerless.register()
 from hammerless.blender import blockgrid, drawbrush, blockworkspace as ws
 from hammerless.blender.drawbrush import Drawn, add_shape, frame_for
 
+DEFERRED = '--' in sys.argv and 'deferred' in sys.argv[sys.argv.index('--') + 1:]
+
 PNG = sys.argv[sys.argv.index("--") + 1] if "--" in sys.argv and len(sys.argv) > sys.argv.index("--") + 1 else ""
 fails = []
 steps = []
@@ -121,18 +123,30 @@ def A():
 
 
 
-def reload_tools():
+def disable_tools():
     drawbrush.unregister()
     check(ws.active is None,'disable clears workspace')
     check(drawbrush._draw['op'] is None,'disable clears draw child')
     check(ws.history_changed not in bpy.app.handlers.undo_post,'disable removes undo hook')
-    drawbrush.register()
+    win,area,region=view()
+    with bpy.context.temp_override(window=win,area=area,region=region):
+        check(not bpy.ops.hammerless.shape_workspace.poll(),'disabled workspace cannot start')
+        check(not bpy.ops.hammerless.draw_brush.poll(),'disabled draw cannot start')
+
+def deferred_cleanup():
+    check(not ws.HL_OT_shape_workspace.is_registered,'parent class unregisters after native callback exits')
+    check(not drawbrush.HL_OT_draw_brush.is_registered,'child class unregisters after native callback exits')
 def restart():
     win,area,region=view()
     with bpy.context.temp_override(window=win,area=area,region=region):
         result=bpy.ops.hammerless.shape_workspace('INVOKE_DEFAULT')
     check(result=={'RUNNING_MODAL'},'workspace starts after re-enable')
-steps += [setup] + key('D') + [lambda:check(op() is not None,'draw child active'),reload_tools]
+steps += [setup] + key('D') + [lambda:check(op() is not None,'draw child active'),disable_tools]
+if DEFERRED:
+    # The first event can be consumed while the child exits. Give the parent
+    # its own later event, then allow deferred class cleanup to run.
+    steps += move(50,20,64) + move(60,20,64) + [lambda:None]*4 + [deferred_cleanup]
+steps += [drawbrush.register]
 steps += [lambda:None]*4 + [restart] + key('D')
 steps += [lambda:check(op() is not None and ws.active is not None,'fresh parent and child remain active')]
 steps += key('ESC') + key('ESC')

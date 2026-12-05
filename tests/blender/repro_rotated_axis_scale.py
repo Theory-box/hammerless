@@ -1,7 +1,7 @@
 """Audit transform preview/commit agreement, including rotated axis scaling."""
 import sys,os,traceback
 from pathlib import Path
-import bpy
+import bpy,bmesh
 from mathutils import Vector
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 import hammerless
@@ -26,9 +26,11 @@ try:
         expected_volume=abs((scale.matrix@obj.matrix_world).determinant())*8
         scale.commit(bpy.context,ws.duplicate_objects)
         error=max((a-b).length for a,b in zip(points(obj),expected))
-        actual_volume=abs(obj.matrix_world.determinant())*8
+        bm=bmesh.new();bm.from_mesh(obj.data)
+        actual_volume=abs(obj.matrix_world.determinant()*bm.calc_volume(signed=True));bm.free()
         print('SCALE CASE',angle,axis,factor,'MAX_VERTEX_ERROR',error,'VOLUME',actual_volume,'EXPECTED',expected_volume,flush=True)
         if error>1e-5:failures.append((angle,axis,factor,error))
+        if abs(actual_volume-expected_volume)>1e-4:failures.append(('volume',actual_volume,expected_volume))
         bpy.data.objects.remove(obj,do_unlink=True);bpy.context.view_layer.update()
     assert not failures,failures
     print('TRANSFORM PREVIEW AGREEMENT PASS',flush=True)
