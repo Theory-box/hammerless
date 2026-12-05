@@ -337,6 +337,17 @@ class HL_OT_shape_workspace(bpy.types.Operator):
                 visible = self.accepts(obj) and obj.get('hl_hidden_brush') is None
                 if obj.hide_get() == visible: obj.hide_set(not visible)
 
+    def toggle_subtract(self, context):
+        self.subtract = not self.subtract
+        owner=self.owner()
+        if not self.subtract and owner and blockgrid.is_cutter(owner):
+            home=owner.get(blockcut.OWNER)
+            self.owner_name=home.name if home and not blockgrid.is_cutter(home) else ''
+        self.clear_selection();self.hover_lines=[];self.hover_fill=[];self.hover_points=[]
+        for obj in list(context.selected_objects):
+            if not self.accepts(obj):obj.select_set(False)
+        self.visibility(context);self.rebuild_dim(context);self.selection_visuals(context);self.status()
+
     def rebuild_dim(self, context):
         self.dim_batch = None
         self.edit_points=[]; self.edit_edges=[];self.hover_points=[]
@@ -426,7 +437,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
     def cancel(self, context): self.finish(context)
 
     def switch_scope(self, context):
-        if self.owner(): self.owner_name = ''; self.subtract = False
+        if self.owner(): self.owner_name = ''
         else:
             selected=[obj for obj in context.selected_objects if self.accepts(obj) and obj.visible_get()]
             obj = context.view_layer.objects.active
@@ -568,7 +579,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             if (Vector((event.mouse_x,event.mouse_y))-Vector(self.drag_start)).length > 5:
                 action='MOVE'; drag=True; self.drag_start=None
         if event.type in drawbrush.NAVIGATION:
-            self.drag_start=None
+            self.drag_start=None;self.ctrl_down=None
             return {'PASS_THROUGH'}
         if event.type in ('LEFT_CTRL', 'RIGHT_CTRL'):
             if event.value == 'PRESS': self.ctrl_down = (time.monotonic(), event.mouse_x, event.mouse_y)
@@ -609,12 +620,8 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             return self.finish(context)
         if action == 'EDIT': self.switch_scope(context); return {'RUNNING_MODAL'}
         if action == 'TOGGLE':
-            if not self.owner() or not blockgrid.is_cutter(self.owner()): self.subtract = not self.subtract
-            self.clear_selection(); self.hover_lines=[]; self.hover_fill=[]
-            if not self.owner():
-                for obj in list(context.selected_objects):
-                    if not self.accepts(obj): obj.select_set(False)
-            self.visibility(context); self.rebuild_dim(context); self.selection_visuals(context); self.status(); return {'RUNNING_MODAL'}
+            self.toggle_subtract(context)
+            return {'RUNNING_MODAL'}
         owner = self.owner()
         if action in ('DRAW','CUTTER'):
             subtract = self.subtract or action == 'CUTTER'

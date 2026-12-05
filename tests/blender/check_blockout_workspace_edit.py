@@ -157,7 +157,7 @@ steps += key('ESC') + [lambda:check(op() is None and ws.active.owner_name=='A','
 steps += key('LEFT_CTRL') + [lambda:check(ws.active.subtract,'Ctrl accesses local cutters')]
 steps += key('D') + [lambda:check(op().mode=='CARVE' and op().workspace_scope=='A','local cutter draw scope')]
 steps += key('ESC') + key('TAB') + [lambda:check(ws.active.owner() is None,'Tab leaves scope')]
-steps += key('LEFT_CTRL') + key('D') + [lambda:check(op().mode=='CARVE' and not op().workspace_scope,'object cutters remain global')]
+steps += [lambda:check(ws.active.subtract,'Tab preserves Subtract')] + key('D') + [lambda:check(op().mode=='CARVE' and not op().workspace_scope,'object cutters remain global')]
 steps += key('ESC')
 def select_cutter():
     n,u,v=frame_for(Vector((0,0,1)))

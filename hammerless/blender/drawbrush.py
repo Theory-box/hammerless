@@ -356,7 +356,7 @@ def tool_menu_actions(op):
         for index,key in enumerate(op._shapes()):
             prefix='Cancel current shape; draw ' if op.stage!='HOVER' else 'Draw '
             actions.append((prefix+bs.NAMES[key]+' - '+str(index+1),'SHAPE:'+key))
-        if op.stage=='HOVER' and not (op.workspace_scope and blockgrid.is_cutter(bpy.data.objects.get(op.workspace_scope))):
+        if op.stage=='HOVER':
             actions.append(('Toggle Add / Subtract - Ctrl','TOGGLE'))
         if op.stage=='POLY':
             actions.append(('Close polygon - Enter','KEY:RET'))
@@ -1181,7 +1181,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             elif action.startswith('SHAPE:'):
                 self._start_over();self._shape_to(action.split(':',1)[1])
             elif action=='TOGGLE':
-                self.sticky='ADD' if self.sticky=='CARVE' else 'CARVE'
+                self._toggle_subtract(context)
                 if self.shape not in self._shapes():self.shape='BLOCK'
                 self._start_over()
             elif action=='CONFIRM':
@@ -1301,9 +1301,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                 self.tap = None
                 if (not self.workspace_edit and time.monotonic() - when < 0.5 and self.stage == "HOVER"
                         and math.hypot(self.mouse_px[0] - px[0], self.mouse_px[1] - px[1]) < 12):
-                    if self.workspace_scope and blockgrid.is_cutter(bpy.data.objects.get(self.workspace_scope)):
-                        return {'RUNNING_MODAL'}
-                    self.sticky = "ADD" if self.sticky == "CARVE" else "CARVE"
+                    self._toggle_subtract(context)
                     if self.shape not in self._shapes():       # (not a shape of this mode)
                         self.shape = "BLOCK"
                     if self.tool == "HOLLOW":
@@ -1502,6 +1500,16 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                 return self._place(context)
         self._status(context)
         return {"RUNNING_MODAL"}
+
+    def _toggle_subtract(self, context):
+        workspace=blockworkspace.active
+        if self.workspace_draw and workspace is not None:
+            workspace.toggle_subtract(context)
+            owner=workspace.owner()
+            self.workspace_scope=owner.name if owner else ''
+            self.sticky='CARVE' if workspace.subtract else 'ADD'
+        else:
+            self.sticky='ADD' if self.sticky=='CARVE' else 'CARVE'
 
     def _shapes(self) -> tuple:
         """The shapes of this mode, in the order of the keys 1, 2, 3..."""
