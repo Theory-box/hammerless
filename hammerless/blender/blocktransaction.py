@@ -1,7 +1,7 @@
 """Atomic blockout geometry changes and deferred object deletion."""
 import bpy
 from mathutils import Vector
-from . import blockcut, blockgrid
+from . import blockcut, blockgrid, blocktrace
 
 
 class GeometryTransaction:
@@ -14,8 +14,9 @@ class GeometryTransaction:
         self.objects=list(dict.fromkeys(o for o in objects if o is not None and o.type=='MESH'))
 
     def __enter__(self):
+        blocktrace.record('geometry.begin', objects=[o.name for o in self.objects])
         self.before=set(bpy.data.meshes)
-        self.snapshots={o:(o.data,{k:o.get(k) for k in (blockcut.UNCUT,blockcut.STAMP,blockcut.CONFLICT)}) for o in self.objects}
+        self.snapshots={o:(o.data,{k:o.get(k) for k in (blockcut.UNCUT,blockcut.STAMP,blockcut.CONFLICT,blockcut.INPUTS)}) for o in self.objects}
         meshes={o.data for o in self.objects}
         meshes.update(source for o in self.objects if (source:=blockcut.source(o)) is not None)
         self.pins={m:m.use_fake_user for m in meshes}
@@ -26,6 +27,8 @@ class GeometryTransaction:
         return self
 
     def __exit__(self, kind, error, tb):
+        blocktrace.record('geometry.restore' if kind is not None else 'geometry.finish',
+                          objects=[o.name for o in self.objects], error=kind.__name__ if kind else None)
         if kind is not None:
             for obj,(mesh,flags) in self.snapshots.items():
                 obj.data=mesh
@@ -33,16 +36,23 @@ class GeometryTransaction:
                     if value is None:
                         if key in obj:del obj[key]
                     else:obj[key]=value
-            blockcut._known.clear();blockcut._known.update(self.known)
-            blockcut._dirty.clear();blockcut._dirty.update(self.dirty)
-            blockcut._meshes.clear();blockcut._meshes.update(self.mesh_index)
-            blockcut.last_error=self.error
         for mesh,value in self.pins.items():mesh.use_fake_user=value
+        # Object.data has changed, but the evaluated graph may still hold the
+        # previous meshes. Retire those references before freeing their IDs.
+        bpy.context.view_layer.update()
         # Includes sources allocated inside a failed first recut, not merely the
         # visible working mesh that the caller knows about.
         for mesh in set(self.pins) | (set(bpy.data.meshes)-self.before):
             if mesh.users==0:bpy.data.meshes.remove(mesh)
+        if kind is not None:
+            # The evaluation flush emits dependency updates of its own. Restore
+            # transient cutter state afterwards, alongside the rolled-back IDs.
+            blockcut._known.clear();blockcut._known.update(self.known)
+            blockcut._dirty.clear();blockcut._dirty.update(self.dirty)
+            blockcut._meshes.clear();blockcut._meshes.update(self.mesh_index)
+            blockcut.last_error=self.error
         blockgrid.touch()
+        blocktrace.record('geometry.end', rollback=kind is not None)
         return False
 
 

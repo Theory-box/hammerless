@@ -13,6 +13,7 @@ KEY = "hl_map_collection"          # the scene's map collection (a pointer: rena
 # where each kind goes, under the map collection
 WORLD, DETAIL, TERRAIN, LIGHTS, PROPS, MODELS = "World", "Detail", "Terrain", "Lights", "Props", "Custom Models"
 ENTITIES, BRUSH_ENTITIES, VOLUMES, PREFABS, INSTANCES = "Entities", "Brush Entities", "Volumes", "Prefabs", "Instances"
+CUTTERS = "Cutters"           # editing helpers: organized with the map, still excluded from export
 VOLUME_CLASSES = {"hammerless_nav_region", "hammerless_nav_cut", "hammerless_no_bake", "hammerless_control"}
 
 
@@ -211,11 +212,14 @@ def _imported_categories(scene):
 
 def _category(obj, imported=None) -> str | None:
     """Where an object goes under the map collection ("A/B": a collection inside another), or None: it isn't
-    built, so it stays where it is."""
+    built, so it stays where it is. Cutter helpers are organized but remain excluded from the build."""
     from ..core.entities import CATALOG
     from .extract import detail_choice, effective_role
     from .vmfimport import KIND
+    from .blockgrid import is_cutter
     hs = obj.hammerless
+    if is_cutter(obj):
+        return CUTTERS
     if imported and obj.name in imported:
         return imported[obj.name]
     kind = obj.get(KIND)
@@ -296,6 +300,7 @@ def _freeze_settings(obj) -> None:
 def organize(context) -> dict:
     """Make the map collection and sort the scene into it. Returns counts for the report."""
     from .vmfimport import KIND
+    from .blockgrid import is_cutter
     scene = context.scene
     name = scene.hammerless.map_name or "my_map"
     coll = map_collection(scene)
@@ -311,12 +316,12 @@ def organize(context) -> dict:
     for obj in list(scene.objects):
         if obj.parent is not None:
             continue                  # (children go with their parent)
-        # Individually hidden imported objects can be sorted without revealing them. Collections hidden
+        # Individually hidden imported objects/cutters can be sorted without revealing them. Collections hidden
         # or excluded in the view layer stay untouched: moving out could make their objects visible.
-        hidden_import = obj.get(KIND) is not None and (obj.hide_get() or obj.hide_viewport)
-        if hidden_import:
-            hidden_import = not any(_layer_hidden(context.view_layer, c) for c in obj.users_collection)
-        if obj.name in sources or (not obj.visible_get() and not hidden_import):
+        hidden_helper = (obj.get(KIND) is not None or is_cutter(obj)) and (
+            not any(_layer_hidden(context.view_layer, c) for c in obj.users_collection))
+        hidden_helper = hidden_helper and obj.name in context.view_layer.objects and (obj.hide_get() or obj.hide_viewport)
+        if obj.name in sources or (not obj.visible_get() and not hidden_helper):
             left += 1
             continue                  # (hidden or an asset kit's: not built, stays outside)
         cat = _category(obj, imported_categories)
@@ -330,12 +335,17 @@ def organize(context) -> dict:
         for o in [obj] + list(obj.children_recursive):
             if o.library is not None or o.override_library is not None:
                 continue                  # (linked: left where its file puts it)
+            if is_cutter(o) and any(_layer_hidden(context.view_layer, c) for c in o.users_collection):
+                continue                  # (an excluded local cutter must not become active by moving its owner)
+            hidden = o.hide_get() if o.name in context.view_layer.objects else False
             _freeze_settings(o)
             if target not in o.users_collection:
                 target.objects.link(o)
             for c in list(o.users_collection):
                 if c is not target and c.library is None:
                     c.objects.unlink(o)
+            if hidden:
+                o.hide_set(True)
             moved += 1
     removed = _drop_empty(scene, coll)
     _known[scene.name] = {o.session_uid for o in scene.objects}
@@ -403,7 +413,7 @@ def _sig(obj) -> tuple:
     (selecting, moving, editing the mesh) can't change where it goes. Cheap: no collection lookups."""
     hs = obj.hammerless
     return (hs.role, hs.classname, hs.preset, hs.brush_detail, obj.type, obj.instance_type,
-            obj.instance_collection.name if obj.instance_collection is not None else "")
+            obj.instance_collection.name if obj.instance_collection is not None else "", bool(obj.get('hl_cutter')))
 
 
 @bpy.app.handlers.persistent
@@ -423,16 +433,17 @@ def _sorted_place(coll, c) -> bool:
 
 def _layer_hidden(view_layer, coll) -> bool:
     """The collection is excluded from the view layer or hidden in it (what's moved there would vanish)."""
-    def find(lc):
+    paths = []
+    def find(lc, hidden=False):
+        hidden = hidden or lc.exclude or lc.hide_viewport or lc.collection.hide_viewport
         if lc.collection == coll:
-            return lc
+            paths.append(hidden)
         for ch in lc.children:
-            got = find(ch)
-            if got is not None:
-                return got
-        return None
-    lc = find(view_layer.layer_collection) if view_layer is not None else None
-    return lc is not None and (lc.exclude or lc.hide_viewport or lc.collection.hide_viewport)
+            find(ch, hidden)
+    if view_layer is not None:
+        find(view_layer.layer_collection)
+    # A collection may be linked under more than one parent: any visible path counts.
+    return bool(paths) and all(paths)
 
 
 class _Batch:
@@ -469,6 +480,8 @@ def place(scene, obj, new: bool, sources: set | None = None, new_colls: set | No
     batch = batch or _Batch(scene, new_colls)
     coll = batch.coll
     if coll is None or obj is None or obj.name not in scene.objects or obj.parent is not None:
+        return False
+    if batch.is_hidden(coll):
         return False
     if obj.library is not None or obj.override_library is not None:
         return False                  # (linked: not this file's to move)
@@ -507,6 +520,47 @@ def place(scene, obj, new: bool, sources: set | None = None, new_colls: set | No
         for c in list(o.users_collection):
             if c is not target and c.library is None:
                 c.objects.unlink(o)
+    return True
+
+
+def place_blockout(context, obj) -> bool:
+    """Place a newly drawn shape before its undo checkpoint, using the existing map layout.
+
+    Local cutters stay with their owner, including custom collections. Ordinary
+    shapes/global cutters use the same World/Detail/Cutters categories as Organize.
+    Legacy scenes remain whole-scene maps until the user runs Organize Scene.
+    """
+    from . import blockcut, blockgrid
+    if obj is None or obj.library is not None or obj.override_library is not None:
+        return False
+    if blockgrid.is_cutter(obj) and obj.get(blockcut.SCOPE) == 'LOCAL':
+        owner = obj.get(blockcut.OWNER)
+        if not isinstance(owner, bpy.types.Object) or owner.name not in context.scene.objects:
+            return False
+        targets = list(owner.users_collection)
+        if not targets:
+            return False
+    else:
+        coll = map_collection(context.scene)
+        if coll is None or _layer_hidden(context.view_layer, coll):
+            return False
+        if place(context.scene, obj, new=True):
+            return True
+        if obj.name in coll.all_objects:
+            return False
+        # A hidden category must not hide a newly drawn shape. The visible map
+        # root is a safe fallback which still includes the shape in exports.
+        targets = [coll]
+    old = list(obj.users_collection)
+    if set(old) == set(targets):
+        return False
+    _freeze_settings(obj)            # retain Detail inherited from the original collection
+    for target in targets:
+        if target not in obj.users_collection:
+            target.objects.link(obj)
+    for collection in old:
+        if collection not in targets and collection.library is None:
+            collection.objects.unlink(obj)
     return True
 
 

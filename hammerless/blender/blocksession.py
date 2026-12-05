@@ -18,6 +18,24 @@ _revisions = {}
 _objects = {}
 
 
+def clear_history_cache():
+    """Drop RNA references before undo/redo replaces their backing data."""
+    _objects.clear()
+    _revisions.clear()
+
+
+def is_save_event(event):
+    """Keep Blender's Save and Save As shortcuts available inside modal tools."""
+    return event.type=='S' and (event.ctrl or event.oskey) and not event.alt
+
+
+def perform_history(redo=False):
+    from . import blocktrace
+    # Written before bpy.ops' implicit dependency-graph update as well as undo.
+    with blocktrace.span('redo' if redo else 'undo'):
+        return (bpy.ops.ed.redo if redo else bpy.ops.ed.undo)()
+
+
 def enabled():
     return _enabled
 
@@ -107,6 +125,9 @@ def start(op, context):
     _sessions[id(op)] = dict(op=op, cls=type(op), active=True,
         scene=identity(context.scene), layer=context.view_layer.name,
         area=_pointer(context.area), window=_pointer(context.window))
+    from . import blocktrace
+    blocktrace.record('tool.start', tool=type(op).__name__, blender=bpy.app.version_string,
+                      objects=len(context.scene.objects))
     if _geometry_changed not in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.append(_geometry_changed)
     _ensure_watchdog()

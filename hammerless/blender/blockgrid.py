@@ -26,6 +26,59 @@ TAG = "hl_blockout"
 MAJOR = 64.0                  # (game units between strong lines: the height a survivor jumps onto)
 SIDES = 4000                  # (objects with more faces than this get the world's grid: no blockout has that many)
 _state = {"shader": None, "batch": None, "dirty": True, "triangles": 0, "error": None, "frames": {}}
+_history_busy = False
+
+
+def _schedule_rebuild():
+    if _persistent_grid and not bpy.app.timers.is_registered(_rebuild_tick):
+        bpy.app.timers.register(_rebuild_tick, first_interval=.02)
+
+
+def _rebuild_tick():
+    """Read scene geometry on the event loop, never from a drawing callback."""
+    if _history_busy: return .05
+    from . import blockworkspace, drawbrush
+    op = blockworkspace.active or drawbrush._draw['op']
+    if op is None: return None
+    try:
+        for window in bpy.context.window_manager.windows:
+            area = next((a for a in window.screen.areas if a == op.area and a.type == 'VIEW_3D'), None)
+            if area is None: continue
+            region = next((r for r in area.regions if r.type == 'WINDOW'), None)
+            if region is not None:
+                with bpy.context.temp_override(window=window, area=area, region=region):
+                    if dirty(): rebuild(bpy.context)
+                area.tag_redraw()
+            break
+    except (ReferenceError, RuntimeError):
+        # Closing an area or loading a file can precede the modal watchdog.
+        return None
+    return None
+
+
+@persistent
+def history_pre(*_args):
+    global _history_busy, _grid_context
+    _history_busy = True
+    from . import blocktrace
+    blocktrace.record('history.pre')
+    _grid_context = None
+    # The mesh and material RNA behind these records may be freed by history.
+    # No Blender-data reads or writes belong in this pre-handler.
+    _state.update(dirty=True, frames={}, batch=None, triangles=0)
+    from . import blocksession
+    blocksession.clear_history_cache()
+
+
+@persistent
+def history_post(*_args):
+    global _history_busy
+    _history_busy = False
+    from . import blocktrace
+    blocktrace.record('history.post')
+    from . import blocksession
+    blocksession.clear_history_cache()
+    touch()
 
 _VERT = """
 void main()
@@ -335,6 +388,10 @@ def triangles(context):
 
 def rebuild(context) -> None:
     """The batch drawn by draw(), from the scene as it is now."""
+    if _history_busy: return
+    # Undo and cutter writes can leave evaluated data pending replacement.
+    # Finish that update before touching an object's mesh wrapper.
+    context.view_layer.update()
     _grid_objects.clear()
     _grid_objects.update(o.name for o in context.view_layer.objects if is_blockout(o))
     _state["dirty"] = False
@@ -365,6 +422,7 @@ def touch(*_args) -> None:
         if not relevant and not any(name not in bpy.data.objects for name in _grid_objects): return
     _state["dirty"] = True
     _state["frames"] = {}
+    _schedule_rebuild()
 
 
 def watch(on: bool) -> None:
@@ -419,6 +477,7 @@ def draw_persistent():
     """Draw only in the active blockout viewport; background cutter updates stay independent."""
     global _grid_context
     context=bpy.context
+    if _history_busy:return
     settings=getattr(context.scene,'hl_blockout',None)
     if settings is None or context.region_data is None: return
     from . import blockworkspace, drawbrush
@@ -429,7 +488,7 @@ def draw_persistent():
     key=(context.scene.as_pointer(),context.view_layer.as_pointer())
     if key != _grid_context:
         _grid_context=key;touch()
-    if dirty(): rebuild(context)
+    if dirty(): _schedule_rebuild()
     draw(context.scene.hammerless.units_per_meter,settings.grid)
 
 
@@ -437,13 +496,23 @@ def register():
     global _persistent_grid, _grid_handler
     _persistent_grid=True
     watch(True)
+    for handlers in (bpy.app.handlers.undo_pre,bpy.app.handlers.redo_pre,bpy.app.handlers.load_pre):
+        if history_pre not in handlers:handlers.append(history_pre)
+    for handlers in (bpy.app.handlers.undo_post,bpy.app.handlers.redo_post,bpy.app.handlers.load_post):
+        if history_post not in handlers:handlers.append(history_post)
     if _grid_handler is None:
         _grid_handler=bpy.types.SpaceView3D.draw_handler_add(draw_persistent,(),'WINDOW','POST_VIEW')
 
 
 def unregister():
-    global _persistent_grid, _grid_handler, _grid_context
+    global _persistent_grid, _grid_handler, _grid_context, _history_busy
     _persistent_grid=False
+    _history_busy=False
+    if bpy.app.timers.is_registered(_rebuild_tick):bpy.app.timers.unregister(_rebuild_tick)
+    for handlers in (bpy.app.handlers.undo_pre,bpy.app.handlers.redo_pre,bpy.app.handlers.load_pre):
+        if history_pre in handlers:handlers.remove(history_pre)
+    for handlers in (bpy.app.handlers.undo_post,bpy.app.handlers.redo_post,bpy.app.handlers.load_post):
+        if history_post in handlers:handlers.remove(history_post)
     if _grid_handler is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_grid_handler,'WINDOW');_grid_handler=None
     _grid_context=None

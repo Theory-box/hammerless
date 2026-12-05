@@ -275,6 +275,9 @@ def add_shape(context, drawn: Drawn, material=None):
         me.materials.append(material)
     me.update()
     obj = bpy.data.objects.new(name, me)
+    # A freshly drawn brush must not inherit Ignore/Entity from the active
+    # Outliner collection. Detail inheritance still follows the normal sorter.
+    obj.hammerless.role = 'BRUSH'
     blockgrid.mark(obj)
     context.collection.objects.link(obj)
     _outward(me)
@@ -374,6 +377,8 @@ def tool_menu_actions(op):
         if op.stage=='POLY':
             actions.append(('Close polygon - Enter','KEY:RET'))
             if len(op.poly or [])>1:actions.append(('Remove last point - Backspace','KEY:BACK_SPACE'))
+        if op.stage=='LINE':
+            actions.append(('Straight on drawing grid - A ('+('On' if getattr(op,'straight_line',False) else 'Off')+')','KEY:A'))
     elif op.stage=='EDIT':
         if op.plan is not None:actions.append(('Confirm current preview - Enter / Click','CONFIRM'))
         if op.tool=='BEVEL':
@@ -986,6 +991,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         self.cut_all = False
         self.constraint_axis = None
         self.constraint_plane = False
+        self.straight_line = False
         self.area = context.area
         self.menu_action=None
         self.menu_event=None
@@ -1118,7 +1124,8 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             then = ("how far down it comes" if self._upright() else "its width" if self._needs_width()
                     else "its height")
             text = (f"{what} {length:g} long" + (f", turned {round(abs(self.angle) % 90.0, 1):g} degrees" if off else "")
-                    + f": click its other end (any angle), then set {then}" + taken)
+                    + f": click its other end, then set {then}" + taken
+                    + "   A: straight " + ('ON' if self.straight_line else 'OFF'))
         elif self.stage == "WIDTH":
             wide = abs(self.b1 - self.b0)
             if self._upright():
@@ -1142,6 +1149,8 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         context.area.tag_redraw()
 
     def _end(self, context):
+        from . import blocktrace
+        blocktrace.record('tool.end', tool=getattr(self,'tool',None), stage=getattr(self,'stage',None))
         valid_context = blocksession.context_valid(self, context)
         blocksession.stop(self)
         if _draw['op'] is not self:
@@ -1190,6 +1199,9 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         if not blocksession.context_valid(self, context):
             self._end(context)
             return {'CANCELLED'}
+        if blocksession.is_save_event(event):
+            self.tap=None
+            return {'PASS_THROUGH'}
         if getattr(self, 'stage', '') == 'EDIT' and event.type == 'TIMER' and not blocksession.preview_valid(self, context):
             self.report({'WARNING'}, 'The edited geometry changed or is hidden; select it again')
             self._end(context)
@@ -1256,6 +1268,10 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             return {'RUNNING_MODAL'}
         # Popup timer events must not reposition a preview using menu coordinates.
         if (self.workspace_draw or self.workspace_edit) and event.type=='TIMER':return {'RUNNING_MODAL'}
+        if (self.tool=='DRAW' and self.stage=='LINE' and event.type=='A' and event.value=='PRESS'
+                and not (event.ctrl or event.alt or event.oskey or event.shift)):
+            self.straight_line=not self.straight_line
+            self.constraint_axis=None
         # Any chord cancels a pending Ctrl tap, even when handled by an early return.
         if event.value == 'PRESS' and event.type not in ('LEFT_CTRL','RIGHT_CTRL'):
             self.tap = None
@@ -1279,6 +1295,8 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                     return {'RUNNING_MODAL'}
                 self.constraint_axis = None if same else event.type
                 self.constraint_plane = plane if self.constraint_axis else False
+                if self.tool=='DRAW' and self.constraint_axis:
+                    self.straight_line=False
                 self.good = None
                 self.constraint_value = ''
             else:
@@ -1496,6 +1514,11 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                 end=self.u*self.qa+self.v*self.qb+self.n*self.d0
                 end=start+axis*(end-start).dot(axis)
                 self.qa,self.qb=end.dot(self.u),end.dot(self.v)
+            elif self.straight_line:
+                # Use the original face grid (base), not the direction rotated
+                # by _along for the preview. Preserve Ctrl's exact distance.
+                if abs(self.qa-self.pa)>=abs(self.qb-self.pb):self.qb=self.pb
+                else:self.qa=self.pa
             self._along(self.qa, self.qb)
             if click and self.a1 - self.a0 > 1e-6:     # (the second click: the line is set)
                 if self._needs_width():
@@ -1641,7 +1664,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             self._status(context)
             return {"RUNNING_MODAL"}
         try:
-            (bpy.ops.ed.redo if redo else bpy.ops.ed.undo)()
+            blocksession.perform_history(redo)
         except RuntimeError:                           # (nothing to undo or redo)
             pass
         # (undo loads the scene again: nothing held from before it is used)
@@ -1670,7 +1693,9 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             self.report({'WARNING'}, 'The edited geometry changed or is hidden; select it again')
             self.workspace_complete = True
             return
-        super()._edit_apply(context)
+        from . import blocktrace
+        with blocktrace.span('edit.commit', tool=self.tool, sub=self.sub):
+            super()._edit_apply(context)
 
     def _material(self):
         if self.hit_obj is not None and self.hit_obj.type == "MESH" and self.hit_index >= 0:
@@ -1711,6 +1736,8 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                         blockworkspace.append_shape(target, obj, self.upm)
                         obj = target
                     else:
+                        from .mapcollection import place_blockout
+                        place_blockout(context, obj)
                         blockcut.recut(context, self.upm, objs=[obj])
                 except ValueError:
                     me = obj.data; bpy.data.objects.remove(obj, do_unlink=True)
@@ -1728,6 +1755,8 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                         if me.users == 0: bpy.data.meshes.remove(me)
                         raise ValueError('Draw solid brushes when editing a cutter')
                     blockcut.set_owner(obj, target)
+                from .mapcollection import place_blockout
+                place_blockout(context, obj)
                 try:
                     n = blockcut.recut(context, self.upm, boxes=[blockcut.box(obj)])
                 except ValueError:
@@ -2018,6 +2047,9 @@ class HL_PT_blockout(bpy.types.Panel):
                 if op._upright():
                     stages.update(LINE="Click: set top edge", WIDTH="Click: set opening height", HEIGHT="Click: confirm depth")
                 box.label(text=stages.get(op.stage,op.stage))
+                if op.stage=='LINE':
+                    box.operator('hammerless.blockout_tool_menu_action',text='A  Straight',depress=op.straight_line).action='KEY:A'
+                    box.label(text='X / Y / Z: choose world axis')
                 grid=box.grid_flow(row_major=True, columns=2, even_columns=True, align=True)
                 for i,key in enumerate(op._shapes()): grid.label(text=f"{i+1}  {bs.NAMES[key]}")
                 if op.stage!='HOVER': box.label(text="Changing shape restarts the drawing")

@@ -63,12 +63,12 @@ def convert(context, selections, owner, upm):
     source = blockcut.source(owner)
     saved_source = source.copy() if source is not None else None
     if saved_source is not None: saved_source.use_fake_user = False
-    saved_flags = {key:owner.get(key) for key in (blockcut.STAMP,blockcut.CONFLICT)}
+    saved_flags = {key:owner.get(key) for key in (blockcut.STAMP,blockcut.CONFLICT,blockcut.INPUTS)}
     cutter = None
     try:
         cutter = owner.copy()
         cutter.data = bpy.data.meshes.new(owner.data.name + '.cutter')
-        for key in (blockcut.UNCUT,blockcut.STAMP,blockcut.CONFLICT,blockcut.SCOPE,
+        for key in (blockcut.UNCUT,blockcut.STAMP,blockcut.CONFLICT,blockcut.INPUTS,blockcut.SCOPE,
                     blockcut.OWNER,blockedit.HIDDEN,'hl_hidden_owner'):
             if key in cutter: del cutter[key]
         # Populate before linking; incomplete geometry never enters the cutter watcher.

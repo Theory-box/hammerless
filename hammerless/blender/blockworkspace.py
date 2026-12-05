@@ -266,6 +266,7 @@ def draw_badge():
         if op.tool=='MOVE' and op.sub=='SIDE': hint='L: toggle coplanar faces | '+hint
         if op.tool=='DRAW':
             hint='  '.join(str(i+1)+' '+drawbrush.bs.NAMES[key] for i,key in enumerate(op._shapes()))+' | Ctrl Add/Sub | Shift Free | Esc Back'
+            if op.stage=='LINE':hint='A Straight '+('ON' if op.straight_line else 'OFF')+' | X/Y/Z Axis | Ctrl Snap | '+hint
     elif active.transform: hint='X/Y/Z Axis | Shift+X/Y/Z Plane | Type a value | Ctrl Snap | Shift Free | Enter Confirm | Esc Cancel'
     box=getattr(active,'box_drag',None)
     if box and box['moved']:
@@ -734,6 +735,9 @@ class HL_OT_shape_workspace(bpy.types.Operator):
         if not blocksession.context_valid(self,context) or getattr(self.area,'type','VIEW_3D')!='VIEW_3D' or context.mode!='OBJECT':
             if drawbrush._draw['op'] is not None:drawbrush._draw['op']._end(context)
             return self.finish(context)
+        if blocksession.is_save_event(event):
+            self.ctrl_down=None;self.drag_start=None
+            return {'PASS_THROUGH'}
         if event.type=='WINDOW_DEACTIVATE':
             if getattr(self,'box_drag',None) is not None:self.cancel_box(context)
             self.ctrl_down=None;self.drag_start=None;return {'PASS_THROUGH'}
@@ -794,7 +798,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
                 return {'RUNNING_MODAL'}
         if event.type == 'Z' and (event.ctrl or event.oskey):
             if event.value == 'PRESS':
-                try: (bpy.ops.ed.redo if event.shift else bpy.ops.ed.undo)()
+                try: blocksession.perform_history(event.shift)
                 except RuntimeError as ex: self.report({'INFO'}, str(ex))
                 self.selected_hit = None; self.selected_lines = []; self.hover_lines = []
                 self.hover_fill=[];self.clear_selection()

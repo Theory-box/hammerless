@@ -19,13 +19,15 @@ from __future__ import annotations
 import bpy
 import numpy as np
 import hashlib
+from types import SimpleNamespace
 from bpy.app.handlers import persistent
 
-from . import blockgrid
+from . import blockgrid, blocktrace
 
 UNCUT = "hl_uncut"            # (on a cut blockout object: the mesh of its shape before the cutters)
 SNAP = 1.0 / 1024.0           # (game units: corners are read on multiples of this, see brushtools.read_brushes)
 STAMP = 'hl_cut_result'
+INPUTS = 'hl_cut_inputs'
 CONFLICT = 'hl_cut_conflict'
 SCOPE = 'hl_cutter_scope'
 OWNER = 'hl_cutter_owner'
@@ -115,7 +117,7 @@ def protected(obj):
 
 def _forget_source(obj):
     src = source(obj)
-    for key in (UNCUT, STAMP, CONFLICT):
+    for key in (UNCUT, STAMP, CONFLICT, INPUTS):
         if key in obj: del obj[key]
     if src is not None and src.users == 0:
         bpy.data.meshes.remove(src)
@@ -151,8 +153,15 @@ def sync(context, force=True):
             if old is not None and old[2]: boxes.append(old[3])
             if new is not None and new[2]: boxes.append(new[3])
             elif new is not None: targets.append(context.view_layer.objects.get(name))
-        if boxes: recut(context, context.scene.hammerless.units_per_meter, boxes=boxes)
-        if targets: recut(context, context.scene.hammerless.units_per_meter, objs=targets)
+        # Undo resets the snapshot, so both lists can cover the same objects.
+        # Rebuild their union once, not once for cutters and again for targets.
+        if boxes:
+            targets.extend(o for o in context.view_layer.objects if blockgrid.is_blockout(o)
+                and not blockgrid.is_cutter(o) and any(_reach(box(o, source(o)), b) for b in boxes))
+        if targets:
+            blocktrace.record('cut.sync', targets=[o.name for o in targets if o is not None], boxes=len(boxes))
+            recut(context, context.scene.hammerless.units_per_meter, objs=list(dict.fromkeys(targets)))
+            context.view_layer.update()
         _known = now
         _known = _snapshot(context, force=False)
         _dirty.clear()
@@ -308,15 +317,30 @@ def _plan(obj, upm, every):
     except ValueError:
         raise ValueError('Cannot cut zero-scale object: ' + obj.name)
     if src is not None and protected(obj): return None
+    # Restoring undo also restores these inputs and the certified result. Do
+    # not replace live mesh IDs just because the transient snapshot was reset.
+    # Native edits captured before an asynchronous recut still mismatch and
+    # rebuild, including changes to a cutter's geometry, pose or ownership.
+    data = src if src is not None else obj.data
+    source_stamp = fingerprint(SimpleNamespace(data=data, material_slots=[
+        SimpleNamespace(material=material, link='DATA') for material in data.materials]))
+    inputs = hashlib.sha256(repr((upm, tuple(v for row in obj.matrix_world for v in row),
+                                 source_stamp, obj.active_material.name_full if obj.active_material else None,
+                                 mine)).encode()).hexdigest()
+    if src is not None and obj.get(INPUTS) == inputs:
+        return None
     recs = {CUTTER_TAG: _Side(obj.active_material, None, False)}
     parts, recs = read_brushes(obj, upm, 0, recs, mesh=src, snap=SNAP)
-    result = _cut(parts, [s for sets in mine for s in sets]) if mine else [raw for _s, _c, raw in parts]
-    return obj, result, recs, bool(mine)
+    with blocktrace.span('cut.calculate', object=obj.name, brushes=len(parts), cutters=len(mine)):
+        result = _cut(parts, [s for sets in mine for s in sets]) if mine else [raw for _s, _c, raw in parts]
+    return obj, result, recs, bool(mine), inputs
 
 
 def _commit(plan, upm):
     from .brushtools import write_brushes
-    obj, result, recs, mine = plan
+    obj, result, recs, mine, inputs = plan
+    blocktrace.record('cut.commit.begin', object=obj.name, pieces=len(result), mesh=obj.data.name,
+                      mesh_uid=obj.data.session_uid, vertices=len(obj.data.vertices), faces=len(obj.data.polygons))
     src = source(obj)
     if obj.data.users > 1:                             # (linked duplicates: only this one is cut)
         obj.data = obj.data.copy()
@@ -330,9 +354,12 @@ def _commit(plan, upm):
     _dirty.add(obj.name_full)
     if not mine:                                       # (no cutter reaches it any more: whole again)
         _forget_source(obj)
+        blocktrace.record('cut.commit.end', object=obj.name, uncut=True)
         return True
     obj[STAMP] = fingerprint(obj)
+    obj[INPUTS] = inputs
     if CONFLICT in obj: del obj[CONFLICT]
+    blocktrace.record('cut.commit.end', object=obj.name, mesh=obj.data.name, mesh_uid=obj.data.session_uid)
     return True
 
 
