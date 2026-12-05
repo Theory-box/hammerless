@@ -34,3 +34,35 @@ explained by the previously fixed toggle restrictions.
 
 This batch stays on the fix branch. Do not change the installed addon during the
 user's current testing session. Unrelated UX ideas remain subject to discussion.
+
+## Independent follow-up audit: open findings
+
+Two further defects were reproduced. Neither is fixed by the preceding batch.
+The `repro_` scripts below intentionally fail while the defects remain; they are
+diagnostic reproductions, not passing regression checks.
+
+1. **Delete failure removes cutter before the undo boundary.** An independent
+   reviewer created a wall with a live cutter, gave the wall zero X scale using
+   native Blender, then dispatched Object/Subtract Delete on the cutter. The
+   cutter was removed before `blockcut.sync()` raised `Cannot cut zero-scale
+   object: wall`; the operation's undo push was skipped. Reproduction:
+   `tests/blender/repro_blockout_delete_failure.py`. The Edit last-brush path has
+   similar ordering, but has not yet been reproduced. A preflight sync only
+   addresses this trigger; it does not guarantee rollback after later failures.
+   Next priority: design staged deletion or rollback with failure injection after
+   intermediate changes, including ownership and hidden fragments.
+
+2. **Disabling/re-enabling while Draw is active leaves a stale child reference.**
+   The old `_draw['op']` survives class unregistration and prevents re-entry.
+   Reproduction: `tests/blender/repro_blockout_reload_ui.py`. An attempted cleanup
+   exposed a native Blender access violation when adding a new modal handler
+   after live class unregistration/re-registration. That production change was
+   reverted. Resolve the modal shutdown/class-unregistration ordering before
+   treating a cleared Python reference as a complete fix.
+
+The independent review additionally read grouped move/extrude/duplicate/hollow
+commits, hidden split/reveal, recursive ownership, conversion rollback, and
+recut planning/commit boundaries. It confirmed no additional failure in those
+paths. Further useful coverage includes scene/editor changes during operations,
+history/visibility combinations, and failures partway through multi-object edits.
+No percentage-complete estimate is supported by this targeted coverage.
