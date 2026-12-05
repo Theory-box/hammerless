@@ -985,21 +985,29 @@ class EditTools:
             self.pa, self.pb = g.dot(self.u), g.dot(self.v)
 
     def _axis_delta(self, context, event, snap):
-        from .blocktransform import AXES
+        from .blocktransform import AXES, constrain_vector
         from .drawbrush import _snap
         axis=AXES[self.constraint_axis]
+        plane=getattr(self,'constraint_plane',False)
         if getattr(self,'constraint_value',''):
             try: value=float(self.constraint_value)
             except ValueError: return None
             if not math.isfinite(value) or abs(value)>1e6:return None
-            return axis*value
+            return constrain_vector(Vector((value,value,value)),self.constraint_axis,plane)
         anchor=self.ed['loc']
         if getattr(event,"ctrl",False):
             target=self._foot_from(context,event,False)
             if target is not None:
                 self.level_from=target[2]
-                return axis*((target[2]-anchor).dot(axis)*self.upm)
+                return constrain_vector((target[2]-anchor)*self.upm,self.constraint_axis,plane)
         origin,ray=self._ray(context,event)
+        if plane:
+            from mathutils.geometry import intersect_line_plane
+            if abs(ray.normalized().dot(axis))<.003:return None
+            point=intersect_line_plane(origin,origin+ray,anchor,axis)
+            if point is None:return None
+            delta=constrain_vector((point-anchor)*self.upm,self.constraint_axis,True)
+            return Vector(tuple(_snap(value,self.grid,snap) for value in delta))
         w=origin-anchor; dot=ray.dot(axis); den=1-dot*dot
         if abs(den)<.003: return None
         amount=(axis.dot(w)-dot*ray.dot(w))/den*self.upm

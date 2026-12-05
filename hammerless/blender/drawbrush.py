@@ -347,6 +347,19 @@ def carve_shape(context, drawn: Drawn, material=None) -> int:
     return n
 
 
+def constraint_allowed(op, name, plane=False):
+    from .blocktransform import AXES, constrain_vector
+    axis=AXES[name]
+    if plane and op.tool not in ('MOVE','DUP','EXTRUDE'):return False
+    if op.tool in ('CUT','DRAW'):return abs(axis.dot(op.n))<=1e-4
+    if op.tool=='EXTRUDE' or (op.tool=='MOVE' and op.sub=='SIDE'):
+        normals=[item['n'] for item in getattr(op,'workspace_group',[]) if item]
+        if not normals and op.ed:normals=[op.ed['n']]
+        valid=[constrain_vector(n,name,plane).length>1e-4 for n in normals]
+        return not valid or (all(valid) if op.tool=='EXTRUDE' else any(valid))
+    return True
+
+
 def tool_menu_actions(op):
     """Actions available in the active child tool, independent of popup drawing."""
     actions=[]
@@ -369,14 +382,11 @@ def tool_menu_actions(op):
             actions += [('More copies between - Wheel Up','KEY:WHEELUPMOUSE'),('Fewer copies between - Wheel Down','KEY:WHEELDOWNMOUSE')]
         if op.tool=='MOVE' and op.sub=='SIDE':actions.append(('Toggle coplanar faces - L','KEY:L'))
     if op.tool in ('MOVE','DUP','EXTRUDE','CUT') or (op.tool=='DRAW' and op.stage=='LINE'):
-        from .blocktransform import AXES
+        from .blocktransform import AXES, constraint_name
         for name,axis in AXES.items():
-            if op.tool in ('CUT','DRAW') and abs(axis.dot(op.n))>1e-4:continue
-            if op.tool=='EXTRUDE' or (op.tool=='MOVE' and op.sub=='SIDE'):
-                normals=[item['n'] for item in getattr(op,'workspace_group',[]) if item]
-                if not normals and op.ed:normals=[op.ed['n']]
-                if normals and (any(abs(axis.dot(n))<1e-4 for n in normals) if op.tool=='EXTRUDE' else all(abs(axis.dot(n))<1e-4 for n in normals)):continue
-            actions.append(('Constrain '+name+' - '+name,'KEY:'+name))
+            if constraint_allowed(op,name):actions.append(('Constrain '+name+' - '+name,'KEY:'+name))
+            if constraint_allowed(op,name,True):
+                actions.append(('Constrain '+constraint_name(name,True)+' - Shift+'+name,'PLANE:'+name))
     actions += [('Finer grid - [','KEY:LEFT_BRACKET'),('Coarser grid - ]','KEY:RIGHT_BRACKET')]
     if op.workspace_draw and op.stage!='HOVER':actions.append(('Cancel current shape - Esc','RESET'))
     actions.append(('Cancel tool / Return to selection - Esc','EXIT'))
@@ -975,6 +985,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         self.tool = "DRAW"                         # (or one of blockedit's editing tools)
         self.cut_all = False
         self.constraint_axis = None
+        self.constraint_plane = False
         self.area = context.area
         self.menu_action=None
         self.menu_event=None
@@ -1023,6 +1034,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         self.workspace_group=[]
         self.group_plans=None
         self.constraint_axis = None
+        self.constraint_plane = False
         self.constraint_value = ''
         self.stage = "HOVER"
         self.mode = self.sticky
@@ -1228,10 +1240,10 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                 self._start_over()
             elif action=='CONFIRM':
                 if self.plan is not None:self._edit_apply(context)
-            elif action.startswith('KEY:'):
+            elif action.startswith(('KEY:','PLANE:')):
                 from types import SimpleNamespace
                 values=dict(self.menu_event or {})
-                values.update(type=action.split(':',1)[1],value='PRESS',ctrl=False,shift=False,alt=False,oskey=False,is_repeat=False)
+                values.update(type=action.split(':',1)[1],value='PRESS',ctrl=False,shift=action.startswith('PLANE:'),alt=False,oskey=False,is_repeat=False)
                 return self._modal(context,SimpleNamespace(**values))
             self._status(context)
             return {'RUNNING_MODAL'}
@@ -1260,17 +1272,13 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         if (self.workspace_edit or self.workspace_draw) and event.value == 'PRESS' and event.type in ('X','Y','Z') and not event.ctrl and not event.alt and not event.oskey:
             eligible = self.tool in ('MOVE','DUP','EXTRUDE','CUT') or (self.tool=='DRAW' and self.stage=='LINE')
             if eligible:
-                from .blocktransform import AXES
-                axis=AXES[event.type]
-                in_plane=self.tool=='CUT' or self.tool=='DRAW'
-                normal_only=self.tool=='EXTRUDE' or (self.tool=='MOVE' and self.sub=='SIDE')
-                normals=[item['n'] for item in getattr(self,'workspace_group',[]) if item] if self.tool=='EXTRUDE' or (self.tool=='MOVE' and self.sub=='SIDE') else []
-                if not normals and self.ed:normals=[self.ed['n']]
-                tangent=bool(normals) and (any(abs(axis.dot(n))<1e-4 for n in normals) if self.tool=='EXTRUDE' else all(abs(axis.dot(n))<1e-4 for n in normals))
-                if self.constraint_axis!=event.type and ((in_plane and abs(axis.dot(self.n))>1e-4) or (normal_only and tangent)):
-                    self.report({'INFO'}, 'That axis cannot produce a valid change on this face')
+                plane=bool(getattr(event,'shift',False))
+                same=self.constraint_axis==event.type and getattr(self,'constraint_plane',False)==plane
+                if not same and not constraint_allowed(self,event.type,plane):
+                    self.report({'INFO'}, 'That constraint cannot produce a valid change for this tool or face')
                     return {'RUNNING_MODAL'}
-                self.constraint_axis = None if self.constraint_axis==event.type else event.type
+                self.constraint_axis = None if same else event.type
+                self.constraint_plane = plane if self.constraint_axis else False
                 self.good = None
                 self.constraint_value = ''
             else:
@@ -1997,7 +2005,7 @@ class HL_PT_blockout(bpy.types.Panel):
             elif transforming:
                 transform = workspace.transform
                 box.label(text=transform.error or transform.label)
-                for hint in ("X / Y / Z: constrain axis", "Type a value", "Enter / Click: confirm", "Esc: cancel"):
+                for hint in ("X / Y / Z: constrain axis", "Shift + X / Y / Z: constrain plane", "Type a value", "Enter / Click: confirm", "Esc: cancel"):
                     box.label(text=hint)
                 if transform.kind=='MOVE': box.label(text="Hold Ctrl: surface snap")
                 box.label(text="Hold Shift: off grid")

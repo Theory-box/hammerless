@@ -50,6 +50,10 @@ EDIT_ACTIONS={'EXTRUDE':{'SIDE'},'INSET':{'SIDE'},'BEVEL':{'EDGE'},'HOLLOW':{'BR
 
 def available(action):
     if active is None: return False
+    if action=='APPLY_CUTS':
+        if active.subtract:return False
+        if active.owner():return active.component=='BRUSH' and bool(active.selections) and not blockgrid.is_cutter(active.owner())
+        return any(active.accepts(o) and not blockgrid.is_cutter(o) for o in bpy.context.selected_objects)
     if action=='CONVERT_SUBTRACT':return bool(active.owner() and not active.subtract and not blockgrid.is_cutter(active.owner()) and active.component=='BRUSH' and active.selections)
     if action.startswith('COMPONENT:'):return active.owner() is not None
     if not active.owner():
@@ -201,6 +205,7 @@ class HL_MT_shape_context(bpy.types.Menu):
         else: actions += [('Rotate — R', 'ROTATE'), ('Scale — S', 'SCALE')]
         actions += [('Vertex - 1','COMPONENT:CORNER'),('Edge - 2','COMPONENT:EDGE'),('Face - 3','COMPONENT:SIDE'),('Brush - 4','COMPONENT:BRUSH'),('Convert to Subtract','CONVERT_SUBTRACT')]
         actions += [('Hide - H','HIDE'),('Reveal - Alt+H','REVEAL'),('Isolate - Shift+H','ISOLATE')]
+        actions += [('Apply Cuts to Selected Brushes' if active and active.owner() else 'Apply Cuts to Selected Objects','APPLY_CUTS')]
         actions += [('Delete Whole Brush - X' if active and active.owner() else 'Delete Selected - X', 'DELETE'), ('Leave Workspace', 'LEAVE')]
         for title, action in actions:
             if not available(action): continue
@@ -217,7 +222,9 @@ def draw_badge():
     scope = 'EDIT · ' + name if owner else 'SHAPE'
     mode = 'SUBTRACT' if active.subtract else 'ADD'
     tool = 'PREVIEW '+active.transform.label if active.transform else op.tool if op else 'SELECT'
-    if op and getattr(op,'constraint_axis',None): tool += ' ['+op.constraint_axis+'] '+getattr(op,'constraint_value','')
+    if op and getattr(op,'constraint_axis',None):
+        from .blocktransform import constraint_name
+        tool += ' ['+constraint_name(op.constraint_axis,getattr(op,'constraint_plane',False))+'] '+getattr(op,'constraint_value','')
     if op and op.tool == 'DRAW':
         tool += ' · ' + op.shape
         if getattr(op,'draw_target_locked',False): tool += ' → ' + op.workspace_scope
@@ -251,7 +258,7 @@ def draw_badge():
 
     hint = selection_hint()
     if op:
-        hint='X/Y/Z Axis | Type distance | Ctrl Snap | Shift Free | Enter/Click Confirm | Esc Cancel'
+        hint='X/Y/Z Axis | Shift+X/Y/Z Plane | Type distance | Ctrl Snap | Shift Free | Enter/Click Confirm | Esc Cancel'
         if op.tool in ('BEVEL','HOLLOW'):hint='Move mouse: thickness | Shift: off grid | Click: confirm | Esc: cancel'
         if op.tool=='BEVEL': hint='Wheel: segments | '+hint
         if op.tool=='INSET': hint='Move mouse / Type: border width | Shift: off grid | Enter/Click: slice | Esc: cancel'
@@ -259,7 +266,7 @@ def draw_badge():
         if op.tool=='MOVE' and op.sub=='SIDE': hint='L: toggle coplanar faces | '+hint
         if op.tool=='DRAW':
             hint='  '.join(str(i+1)+' '+drawbrush.bs.NAMES[key] for i,key in enumerate(op._shapes()))+' | Ctrl Add/Sub | Shift Free | Esc Back'
-    elif active.transform: hint='X/Y/Z Axis | Type a value | Ctrl Snap | Shift Free | Enter Confirm | Esc Cancel'
+    elif active.transform: hint='X/Y/Z Axis | Shift+X/Y/Z Plane | Type a value | Ctrl Snap | Shift Free | Enter Confirm | Esc Cancel'
     box=getattr(active,'box_drag',None)
     if box and box['moved']:
         hint='Box: '+box['mode'].title()+' | Through visible brushes | Release: select | Right-click/Esc: cancel'
@@ -325,15 +332,17 @@ def draw_scope():
             shader.uniform_float('color', (.3,1,.45,1) if active.transform else (1,.75,.15,1))
             batch_for_shader(shader, 'LINES', {'pos': lines}).draw(shader)
         from . import drawbrush
-        from .blocktransform import AXES
+        from .blocktransform import AXES, constraint_axes
         child=drawbrush._draw['op']
         axis=active.transform.axis if active.transform else getattr(child,'constraint_axis',None)
+        plane=active.transform.plane if active.transform else getattr(child,'constraint_plane',False)
         anchor=active.transform.pivot if active.transform else child.ed['loc'] if child and child.ed else None
         if axis and anchor is not None:
-            direction=AXES[axis]*1000/bpy.context.scene.hammerless.units_per_meter
             gpu.state.depth_test_set('NONE')
-            shader.uniform_float('color',{'X':(1,.2,.2,.85),'Y':(.2,1,.2,.85),'Z':(.25,.5,1,.85)}[axis])
-            batch_for_shader(shader,'LINES',{'pos':[tuple(anchor-direction),tuple(anchor+direction)]}).draw(shader)
+            for name in constraint_axes(axis,plane):
+                direction=AXES[name]*1000/bpy.context.scene.hammerless.units_per_meter
+                shader.uniform_float('color',{'X':(1,.2,.2,.85),'Y':(.2,1,.2,.85),'Z':(.25,.5,1,.85)}[name])
+                batch_for_shader(shader,'LINES',{'pos':[tuple(anchor-direction),tuple(anchor+direction)]}).draw(shader)
     finally:
         gpu.state.point_size_set(1); gpu.state.line_width_set(1); gpu.state.depth_test_set('NONE')
         gpu.state.depth_mask_set(True); gpu.state.blend_set('NONE')
@@ -669,7 +678,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
                 self.transform.snap_to(closest[1] if closest else location)
         text=self.transform.error or self.transform.label
         self.area.header_text_set(None)
-        context.workspace.status_text_set(text+' | X/Y/Z axis | type value | Ctrl surface snap | Shift unsnapped | Enter/click confirm | Esc cancel')
+        context.workspace.status_text_set(text+' | X/Y/Z axis | Shift+X/Y/Z plane | type value | Ctrl surface snap | Shift unsnapped | Enter/click confirm | Esc cancel')
         self.area.tag_redraw()
 
     def transform_event(self, context, event):
@@ -838,6 +847,23 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             self.visibility(context);self.rebuild_dim(context);self.status()
             bpy.ops.ed.undo_push(message='Convert Brush to Cutter')
             self.report({'INFO'},'Converted to a local cutter; tap Ctrl to view it')
+            return {'RUNNING_MODAL'}
+        if action=='APPLY_CUTS':
+            if not available(action):return {'RUNNING_MODAL'}
+            from . import blockapply
+            try:
+                kwargs = ({'selections':self.selections} if self.owner() else
+                          {'objects':[o for o in context.selected_objects if self.accepts(o)]})
+                count, removed = blockapply.apply_selected(context,context.scene.hammerless.units_per_meter,
+                    accept=self.accepts,**kwargs)
+            except (ValueError,RuntimeError) as ex:
+                self.report({'WARNING'},str(ex));return {'RUNNING_MODAL'}
+            if count:
+                self.clear_selection();self.hover_lines=[];self.hover_fill=[];self.hover_points=[]
+                self.visibility(context);self.rebuild_dim(context);self.selection_visuals(context);self.status()
+                bpy.ops.ed.undo_push(message='Apply Selected Cuts')
+                self.report({'INFO'},f'Applied cuts to {count} object(s); removed {removed} unshared cutter(s)')
+            else:self.report({'INFO'},'No cuts to apply to the selection')
             return {'RUNNING_MODAL'}
         if action in (*EDIT_ACTIONS,'MOVE','ROTATE','SCALE') and not available(action):
             self.report({'INFO'},'Select a compatible component first')

@@ -83,7 +83,13 @@ def protected(obj):
         return False
     if obj.mode == 'EDIT':
         return True
-    if not obj.get(CONFLICT) and obj.get(STAMP) != fingerprint(obj):
+    current = fingerprint(obj)
+    if obj.get(STAMP) == current:
+        # Undo/restored geometry can leave a stale warning behind. The stamp
+        # certifies this exact mesh, including its UVs and face appearance.
+        if CONFLICT in obj: del obj[CONFLICT]
+        return False
+    if not obj.get(CONFLICT):
         # Old files have no stamp; a material rename can also change it. Adopt only
         # when regeneration proves the visible result is still exactly the source.
         from .brushtools import write_brushes
@@ -95,13 +101,13 @@ def protected(obj):
         me = temp.data
         try:
             write_brushes(temp, _cut(parts, sets), recs, upm)
-            if fingerprint(temp) == fingerprint(obj):
-                obj[STAMP] = fingerprint(obj)
+            if fingerprint(temp) == current:
+                obj[STAMP] = current
                 return False
         finally:
             bpy.data.objects.remove(temp)
             if me.users == 0: bpy.data.meshes.remove(me)
-    if obj.get(CONFLICT) or obj.get(STAMP) != fingerprint(obj):
+    if obj.get(CONFLICT) or obj.get(STAMP) != current:
         obj[CONFLICT] = 'Result edited: Apply Cutters to keep these edits before changing cuts'
         return True
     return False
@@ -326,6 +332,7 @@ def _commit(plan, upm):
         _forget_source(obj)
         return True
     obj[STAMP] = fingerprint(obj)
+    if CONFLICT in obj: del obj[CONFLICT]
     return True
 
 

@@ -9,6 +9,18 @@ from . import blockcut, blockgrid
 AXES = {'X': Vector((1,0,0)), 'Y': Vector((0,1,0)), 'Z': Vector((0,0,1))}
 DIGITS = dict(zip(('ZERO','ONE','TWO','THREE','FOUR','FIVE','SIX','SEVEN','EIGHT','NINE'), '0123456789'))
 
+def constraint_axes(axis, plane=False):
+    return tuple(k for k in AXES if (k != axis if plane else k == axis)) if axis else tuple(AXES)
+
+
+def constrain_vector(value, axis, plane=False):
+    allowed = constraint_axes(axis, plane)
+    return Vector(tuple(value[i] if k in allowed else 0 for i,k in enumerate(AXES)))
+
+
+def constraint_name(axis, plane=False):
+    return ''.join(constraint_axes(axis, plane)) if axis else ''
+
 def roots(objects):
     selected = set(objects)
     result = []
@@ -54,7 +66,7 @@ class TransformSession:
         self.objects = roots(objects)
         self.kind = kind; self.upm = upm; self.grid = max(grid,1)
         self.duplicate = duplicate; self.mouse = Vector(mouse)
-        self.axis = None; self.numeric = ''; self.error = ''; self.label = kind
+        self.axis = None; self.plane = False; self.numeric = ''; self.error = ''; self.label = kind
         self.matrix = Matrix.Identity(4)
         # Names remain editable in the Outliner while this preview is running.
         self.original = {o: o.matrix_world.copy() for o in self.objects}
@@ -73,8 +85,12 @@ class TransformSession:
 
     def input(self, event):
         if event.type in AXES:
-            self.axis = None if self.axis == event.type else event.type
-            self.axis_anchor = None
+            # A rotation still has one axis; Shift+axis describes its plane.
+            plane = bool(getattr(event,'shift',False)) and self.kind != 'ROTATE'
+            same = self.axis == event.type and self.plane == plane
+            self.axis = None if same else event.type
+            self.plane = plane if self.axis else False
+            self.axis_anchor = None; self.anchor = None
             return True
         token = DIGITS.get(event.type)
         if token is None:
@@ -89,14 +105,15 @@ class TransformSession:
         axis = AXES.get(self.axis or ('X' if self.kind=='MOVE' else 'Z'))
         if not math.isfinite(value) or abs(value)>1000000: raise ValueError('Enter a finite value between -1000000 and 1000000')
         if self.kind == 'MOVE':
-            self.matrix = Matrix.Translation(axis * value / self.upm)
+            delta = constrain_vector(Vector((value,value,value)),self.axis,True) if self.axis and self.plane else axis * value
+            self.matrix = Matrix.Translation(delta / self.upm)
         elif self.kind == 'ROTATE':
             self.matrix = Matrix.Translation(self.pivot) @ Matrix.Rotation(math.radians(value),4,axis) @ Matrix.Translation(-self.pivot)
         else:
             if value <= .0001: raise ValueError('Scale must be greater than zero')
-            scale = [value if self.axis is None or k==self.axis else 1 for k in 'XYZ']
+            scale = [value if k in constraint_axes(self.axis,self.plane) else 1 for k in 'XYZ']
             self.matrix = Matrix.Translation(self.pivot) @ Matrix.Diagonal((*scale,1)) @ Matrix.Translation(-self.pivot)
-        self.label = f'{self.kind} {self.axis or ""} {value:g}'
+        self.label = f'{self.kind} {constraint_name(self.axis,self.plane)} {value:g}'
         self.lines = [tuple(self.matrix @ v) for v in self.wire]
 
     def update(self, origin, direction, mouse, shift=False):
@@ -106,7 +123,7 @@ class TransformSession:
                 self.set_value(float(self.numeric)); return
             mouse=Vector(mouse)
             if self.kind == 'MOVE':
-                if self.axis:
+                if self.axis and not self.plane:
                     axis=AXES[self.axis]; ray=direction.normalized(); w=origin-self.pivot
                     dot=axis.dot(ray); den=1-dot*dot
                     if den<1e-6:
@@ -117,14 +134,18 @@ class TransformSession:
                     if not shift: value=round(value/self.grid)*self.grid
                     self.set_value(value)
                 else:
-                    at=intersect_line_plane(origin,origin+direction,self.pivot,AXES['Z'])
-                    if at is None:
-                        self.error='View is parallel to the XY grid; choose X/Y/Z or type a distance'; return
+                    normal=AXES[self.axis] if self.axis else AXES['Z']
+                    name=constraint_name(self.axis,True) if self.axis else 'XY'
+                    at=intersect_line_plane(origin,origin+direction,self.pivot,normal)
+                    if at is None or abs(direction.normalized().dot(normal))<.003:
+                        self.error=f'View is parallel to {name}; change view or type a distance'; return
                     if self.anchor is None: self.anchor=at.copy()
                     delta=(at-self.anchor)*self.upm
+                    if self.axis:delta=constrain_vector(delta,self.axis,True)
                     if not shift: delta=Vector(tuple(round(v/self.grid)*self.grid for v in delta))
                     self.matrix=Matrix.Translation(delta/self.upm)
-                    self.label=f'MOVE XY {delta.x:g}, {delta.y:g}'
+                    values=', '.join(f'{delta[i]:g}' for i,k in enumerate(AXES) if k in name)
+                    self.label=f'MOVE {name} {values}'
                     self.lines=[tuple(self.matrix @ v) for v in self.wire]
             elif self.kind == 'ROTATE':
                 a=self.mouse-self.pivot_screen; b=mouse-self.pivot_screen
@@ -133,7 +154,8 @@ class TransformSession:
                 self.set_value(value)
             else:
                 factor=max(.01,1+(mouse.x-self.mouse.x)/100)
-                extent=((self.hi-self.lo)['XYZ'.index(self.axis)] if self.axis else max(self.hi-self.lo))*self.upm
+                allowed=constraint_axes(self.axis,self.plane)
+                extent=max((self.hi-self.lo)[i] for i,k in enumerate(AXES) if k in allowed)*self.upm
                 if not shift and extent>1e-6: factor=max(self.grid,round(extent*factor/self.grid)*self.grid)/extent
                 self.set_value(factor)
         except ValueError as ex:
@@ -141,12 +163,13 @@ class TransformSession:
 
     def snap_to(self, point):
         delta=Vector(point)-self.pivot
-        if self.axis:
+        if self.axis and not self.plane:
             self.set_value(delta.dot(AXES[self.axis])*self.upm)
         else:
+            if self.axis:delta=constrain_vector(delta,self.axis,True)
             self.matrix=Matrix.Translation(delta)
             self.lines=[tuple(self.matrix @ v) for v in self.wire]
-        self.error='';self.label='MOVE - surface/vertex snap'
+        self.error='';self.label='MOVE '+constraint_name(self.axis,self.plane)+' - surface/vertex snap'
 
     def commit(self, context, duplicate_fn):
         if self.error: raise ValueError(self.error)
