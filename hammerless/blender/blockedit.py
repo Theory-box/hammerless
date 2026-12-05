@@ -319,13 +319,12 @@ def bevel_segment_limit(s1,s2,size):
     return max(1,min(16,int(angle/math.acos(max(-1.0,1-.04/max(radius,1e-8))))))
 
 
-def plan_bevel(parts, index: int, s1, s2, point, size: float, tag: int, segments=1):
-    """Clip an edge to a circular profile; size is the setback on either face.
-
-    One segment is the original flat chamfer. Multiple chord planes approximate
-    the arc tangent to the two original faces, keeping the brush convex.
-    """
-    from ..core import csg
+def bevel_planes(s1, s2, point, size, tag, segments=1):
+    """Circular-profile planes derived from an original edge, before any clipping."""
+    if not math.isfinite(size) or size <= 0:
+        return None
+    if not all(math.isfinite(value) for value in (*s1[0], *s2[0], *point)):
+        return None
     n1, n2 = Vector(s1[0]).normalized(), Vector(s2[0]).normalized()
     dot = max(-1.0, min(1.0, n1.dot(n2)))
     angle = math.acos(dot)
@@ -339,11 +338,25 @@ def plan_bevel(parts, index: int, s1, s2, point, size: float, tag: int, segments
     tangent = across.normalized()
     arc = [center + radius * (n1 * math.cos(angle*k/segments)
            + tangent * math.sin(angle*k/segments)) for k in range(segments+1)]
-    sides = list(parts[index][0])
+    sides = []
     for k in range(segments):
         half = angle * (k+.5) / segments
         normal = n1 * math.cos(half) + tangent * math.sin(half)
         sides.append((tuple(normal), normal.dot(arc[k]), tag))
+    return sides
+
+
+def plan_bevel(parts, index: int, s1, s2, point, size: float, tag: int, segments=1):
+    """Clip an edge to a circular profile; size is the setback on either face.
+
+    One segment is the original flat chamfer. Multiple chord planes approximate
+    the arc tangent to the two original faces, keeping the brush convex.
+    """
+    from ..core import csg
+    planes = bevel_planes(s1, s2, point, size, tag, segments)
+    if planes is None:
+        return None
+    sides = list(parts[index][0]) + planes
     piece = csg.intersect(sides, sides)
     if piece is None or not any(s[2] == tag for s in piece.sides):
         return None
@@ -351,6 +364,79 @@ def plan_bevel(parts, index: int, s1, s2, point, size: float, tag: int, segments
     out = [raw for _s, _c, raw in parts]
     out[index] = piece
     return out, [piece]
+
+
+def selection_bevel_segments(targets, size, segments):
+    """Use one segment count that every selected edge can represent safely."""
+    if not math.isfinite(size) or size <= 0:
+        return 1
+    return max(1, min([int(segments)] + [bevel_segment_limit(item['found'][1], item['found'][2], size)
+                                       for item in targets]))
+
+
+def plan_selection_bevel(targets, size, segments=1):
+    """Intersect all selected edge profiles against each untouched source brush.
+
+    Unique per-edge tags both preserve materials and prove that no chosen edge
+    was silently consumed by another bevel. No object changes during planning.
+    """
+    from .brushtools import CUTTER_TAG
+    from ..core import csg
+    if not targets or not math.isfinite(size) or size <= 0:
+        return None
+    groups = {}
+    for item in targets:
+        first, selected = groups.setdefault(item['obj'], (item, {}))
+        index, s1, s2 = item['found']
+        parts = first['parts']
+        if not 0 <= index < len(parts) or not parts[index][1]:
+            return None
+        sides = parts[index][0]
+        if not all(any(_match(side, original[0], original[1]) for side in sides) for original in (s1, s2)):
+            return None
+        e0, e1 = (Vector(point) for point in item['edge'])
+        if (e1-e0).length < 1e-6 or not all(_inside(sides, point) and _on(s1, point) and _on(s2, point) for point in (e0, e1)):
+            return None
+        # The same original edge may be selected through either adjacent face,
+        # or through several visible segments left by a live cutter.
+        key = (index, tuple(sorted(tuple(round(float(v), 6) for v in (*side[0], side[1])) for side in (s1, s2))))
+        selected.setdefault(key, item)
+    actual_segments = selection_bevel_segments(targets, size, segments)
+    plans = []
+    for first, selected in groups.values():
+        parts = first['parts']
+        out = [raw for _s, _c, raw in parts]
+        records = dict(first['recs'])
+        by_brush = {}
+        supports = {}
+        for item in selected.values():
+            index, s1, s2 = item['found']
+            tag = max([CUTTER_TAG] + list(records)) + 1
+            planes = bevel_planes(s1, s2, item['edge'][0], size, tag, actual_segments)
+            if planes is None:
+                return None
+            records[tag] = records.get(s1[2], records[CUTTER_TAG])
+            by_brush.setdefault(index, []).extend(planes)
+            supports.setdefault(index, []).extend((s1, s2))
+        for index, planes in by_brush.items():
+            original = parts[index][2]
+            sides = list(parts[index][0]) + planes
+            piece = csg.intersect(sides, sides)
+            if piece is None or abs(piece.volume()) < 1e-3 or abs(piece.volume()) > abs(original.volume()) + .01:
+                return None
+            # Every segment must still produce a face. Overlapping/overlarge
+            # profiles are rejected as a group, never partially applied.
+            expected = {tag for _normal, _d, tag in planes}
+            if any(sum(side[2] == tag for side in piece.sides) != actual_segments for tag in expected):
+                return None
+            # A profile must still meet both original faces. Competing wide
+            # bevels can otherwise erase the shared face while retaining volume.
+            if any(not any(side[2] not in expected and _match(side, support[0], support[1])
+                           for side in piece.sides) for support in supports[index]):
+                return None
+            out[index] = piece
+        plans.append((first['obj'], out, records, parts))
+    return plans
 
 
 def plan_extrude(parts, face, n, d, amount: float, tag: int, offset=None):
@@ -508,7 +594,7 @@ def hide_parts(obj, indices, upm):
     if not hidden: return None
     if not left:
         obj[HIDDEN]='';obj.hide_set(True);blockgrid.touch();return obj
-    new=obj.copy();new.data=obj.data.copy();new.name=obj.name+'.hidden'
+    new=obj.copy();new.data=obj.data.copy();new.data.use_fake_user=False;new.name=obj.name+'.hidden'
     for collection in obj.users_collection or [bpy.context.collection]: collection.objects.link(new)
     new['hl_hidden_owner']=obj
     try:
@@ -566,6 +652,10 @@ class EditTools:
         return "CUTTER" if self.sticky == "CARVE" else "SOLID"
 
     def _mine(self, obj) -> bool:
+        uids = getattr(self, 'edit_scope_uids', ())
+        if uids:
+            from . import blocksession, blockworkspace
+            return any(blockworkspace.in_scope(obj, blocksession.resolve_object(uid), self.sticky == 'CARVE') for uid in uids)
         if getattr(self, 'workspace_scope', ''):
             from . import blockworkspace
             return blockworkspace.in_scope(obj, bpy.data.objects.get(self.workspace_scope), self.sticky == 'CARVE')
@@ -1051,9 +1141,19 @@ class EditTools:
         else:
             self.amount = round(_snap(far, self.grid, snap), 4)
             i, s1, s2 = ed["found"]
-            self.plan = plan_bevel(parts, i, s1, s2, ed["edge"][0], self.amount, CUTTER_TAG + 1, self.bevel_segments)
-            self.actual_segments=min(self.bevel_segments,bevel_segment_limit(s1,s2,self.amount))
-            self.edit_text = f"{self.amount:g} | {self.actual_segments} segments" + ("" if self.plan is not None or self.amount <= 0 else "  (too far)")
+            group = getattr(self, 'workspace_group', None)
+            if group:
+                self.actual_segments = selection_bevel_segments(group, self.amount, self.bevel_segments)
+                self.group_plans = plan_selection_bevel(group, self.amount, self.actual_segments)
+                self.plan = ([], []) if self.group_plans else None
+                lines = [point for item in group for point in item['lines']]
+            else:
+                self.plan = plan_bevel(parts, i, s1, s2, ed["edge"][0], self.amount, CUTTER_TAG + 1, self.bevel_segments)
+                self.actual_segments=min(self.bevel_segments,bevel_segment_limit(s1,s2,self.amount))
+            self.edit_text = f"{self.amount:g} | {self.actual_segments} segments" + ("" if self.plan is not None or self.amount <= 0 else "  (too far for the selected edges)")
+            if self.group_plans:
+                self.edit_lines=[v for _obj,raws,_recs,_parts in self.group_plans for v in edges(raws,upm)]
+                return
         if tool in ('EXTRUDE','HOLLOW') and getattr(self,'workspace_group',None):
             self.group_plans=(plan_selection_extrude(self.workspace_group,self.amount,offset)
                 if tool=='EXTRUDE' else plan_selection_hollow(self.workspace_group,self.amount))
@@ -1069,6 +1169,7 @@ class EditTools:
                 self.group_plans=plan_selection_move(self.workspace_group,self.sub,delta,self.coplanar)
                 self.plan=([],[]) if self.group_plans else None
                 if self.group_plans:
+                    self.selection_delta=delta.copy()
                     self.edit_lines=[v for _obj,raws,_recs,_parts in self.group_plans for v in edges(raws,upm)]
                     return
             else:self.plan=None
@@ -1080,21 +1181,22 @@ class EditTools:
     def _edit_apply(self, context) -> None:
         from . import blockcut
         from .brushtools import CUTTER_TAG
+        from . import blockselection_result, blockworkspace
+        workspace = blockworkspace.active if getattr(self,'workspace_edit','') else None
+        descriptors = blockselection_result.describe(self) if workspace is not None else []
         ed, tool = self.ed, self.tool
         recs = dict(ed["recs"])
         if tool in ("BEVEL", "EXTRUDE", "INSET"):          # (the new faces look like the side they came from)
             recs[CUTTER_TAG + 1] = recs.get(ed["found"][1][2], recs[CUTTER_TAG])
         made = []
         try:
-            if tool in ('MOVE','DUP','EXTRUDE','HOLLOW') and getattr(self,'group_plans',None):
-                applied=[]
-                try:
+            if tool in ('MOVE','DUP','EXTRUDE','HOLLOW','BEVEL') and getattr(self,'group_plans',None):
+                from .blocktransaction import GeometryTransaction
+                watched=[obj for obj in context.view_layer.objects if obj is not None and
+                    (blockgrid.is_blockout(obj) or blockgrid.is_cutter(obj))]
+                with GeometryTransaction(watched):
                     for obj,raws,records,original in self.group_plans:
-                        write(obj,raws,records,self.upm);applied.append((obj,original,records))
-                except Exception:
-                    for obj,original,records in reversed(applied):
-                        write(obj,[raw for _s,_c,raw in original],records,self.upm)
-                    raise
+                        write(obj,raws,records,self.upm)
             elif tool == 'DUP' and getattr(self, 'workspace_scope', ''):
                 from ..core.csg import Piece
                 pieces = [raw for _s, _c, raw in ed['parts']]
@@ -1133,6 +1235,9 @@ class EditTools:
             if getattr(self,'workspace_edit',''):self.workspace_complete=True
             self._start_over()
             return
+        if workspace is not None:
+            workspace.pending_selection = blockselection_result.package(
+                blockselection_result.resolve(descriptors,context,workspace.accepts),context)
         self.made += 1
         if getattr(self, 'workspace_edit', ''): self.workspace_complete = True
         try:

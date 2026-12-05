@@ -351,7 +351,7 @@ def tool_menu_actions(op):
     """Actions available in the active child tool, independent of popup drawing."""
     actions=[]
     if op.tool=='CUT':
-        actions += [('1: Clicked brush','CUT_SCOPE:BRUSH'),('2: All brushes in object','CUT_SCOPE:OBJECT')]
+        actions += [('1: Clicked brush','CUT_SCOPE:BRUSH'),('2: All brushes in clicked object','CUT_SCOPE:OBJECT')]
     if op.tool=='DRAW':
         for index,key in enumerate(op._shapes()):
             prefix='Cancel current shape; draw ' if op.stage!='HOVER' else 'Draw '
@@ -510,7 +510,9 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                 return None
             return loc, pl["n"], bpy.data.objects.get(pl["obj"]), pl["index"]
         dg = context.evaluated_depsgraph_get()
-        hit, loc, normal, index, obj, _m = blockgrid.cast(context, dg, origin, direction)
+        target = blocksession.resolve_object(getattr(self, 'default_scope_uid', None))
+        kind = 'CUTTER' if target is not None and blockgrid.is_cutter(target) else 'SOLID'
+        hit, loc, normal, index, obj, _m = blockgrid.cast(context, dg, origin, direction, kind)
         if not hit:                                   # (nothing under the mouse: the ground at the cursor's height)
             z = context.scene.cursor.location.z
             loc = intersect_line_plane(origin, origin + direction, Vector((0, 0, z)), Vector((0, 0, 1)))
@@ -980,6 +982,10 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         self.tool = self.workspace_edit or self.tool
         self.scope_uid = blocksession.identity(bpy.data.objects.get(self.workspace_scope)) if self.workspace_scope else None
         self.scope_required = bool(self.workspace_scope)
+        workspace = blockworkspace.active
+        self.edit_scope_uids = (tuple(blocksession.identity(obj) for obj in workspace.owners())
+            if self.scope_required and workspace is not None else (self.scope_uid,) if self.scope_required else ())
+        self.default_scope_uid = self.scope_uid
         self.sub = self.workspace_sub if self.workspace_edit else "SIDE" # (what Move moves: a SIDE, an EDGE, a CORNER)
         self.sticky = self.mode                    # (ADD, or CARVE: cutter mode. A tap of Ctrl switches)
         self.tap = None                            # (Ctrl went down: when, and where the mouse was)
@@ -1006,6 +1012,10 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
 
     def _start_over(self):
         self.preview_sources=[]
+        self.selection_delta=None
+        if hasattr(self, 'default_scope_uid'):
+            self.scope_uid = self.default_scope_uid
+        self.draw_target_locked = False
         target = blocksession.resolve_object(getattr(self, 'scope_uid', None))
         self.scope_snapshot = blocksession.snapshot(target, bpy.context) if target is not None else None
         if target is not None:
@@ -1441,9 +1451,11 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                     self.preset = self._opening(obj, loc, normal, snap)
                     self.marker = None
                     if click and self.preset is not None:
+                        self._lock_draw_target(context, event)
                         self.hit_obj, self.hit_index = obj, index
                         return self._place(context)
                 elif click:
+                    self._lock_draw_target(context, event)
                     self.hit_obj, self.hit_index = obj, index
                     self.base = (self.u.copy(), self.v.copy(), self.ou, self.ov)
                     self.pa, self.pb = self.qa, self.qb = a, b
@@ -1542,10 +1554,35 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             owner=workspace.owner()
             self.workspace_scope=owner.name if owner else ''
             self.scope_uid=blocksession.identity(owner)
+            self.default_scope_uid=self.scope_uid
+            self.edit_scope_uids=tuple(blocksession.identity(obj) for obj in workspace.owners())
             self.scope_required=owner is not None
             self.sticky='CARVE' if workspace.subtract else 'ADD'
         else:
             self.sticky='ADD' if self.sticky=='CARVE' else 'CARVE'
+
+    def _lock_draw_target(self, context, event):
+        """Choose the destination once, from the actual first-click surface.
+
+        A pinned grid supplies a plane, not ownership: empty space on that
+        plane still belongs to the active object. Objects outside the captured
+        Edit group never become editing targets through drawing.
+        """
+        if not getattr(self, 'scope_required', False) or self.draw_target_locked:
+            return
+        target = blocksession.resolve_object(self.default_scope_uid)
+        origin, direction = self._ray(context, event)
+        kind = 'CUTTER' if target is not None and blockgrid.is_cutter(target) else 'SOLID'
+        hit, loc, _normal, _index, obj, _matrix = blockgrid.cast(
+            context, context.evaluated_depsgraph_get(), origin, direction, kind)
+        if (hit and blocksession.identity(obj) in self.edit_scope_uids
+                and blocksession.target_valid(obj, context)
+                and abs((loc * self.upm).dot(self.n) - self.d0) <= max(blockcut.SNAP * 2, 1e-4)):
+            target = obj
+        self.scope_uid = blocksession.identity(target)
+        self.scope_snapshot = blocksession.snapshot(target, context) if target is not None else None
+        self.workspace_scope = target.name if target is not None else ''
+        self.draw_target_locked = True
 
     def _shapes(self) -> tuple:
         """The shapes of this mode, in the order of the keys 1, 2, 3..."""
@@ -1699,6 +1736,10 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
         if not self.workspace_draw and not (self.settings.keep_drawing if self.settings is not None else self.keep):
             self._end(context)
             return {"FINISHED"}
+        primary = blocksession.resolve_object(getattr(self, 'default_scope_uid', None))
+        if self.workspace_draw and blocksession.target_valid(primary, context):
+            primary.select_set(True)
+            context.view_layer.objects.active = primary
         try:
             bpy.ops.ed.undo_push(message=f"Draw {bs.NAMES[self.shape]}")       # (Ctrl+Z afterwards: a shape at a time)
         except RuntimeError:
@@ -1938,7 +1979,7 @@ class HL_PT_blockout(bpy.types.Panel):
             draw.enabled=not busy
             draw.operator('hammerless.shape_action',text='Draw (D)',icon='GREASEPENCIL',depress=bool(op and op.tool=='DRAW')).action='DRAW'
             box = layout.box()
-            box.label(text=("Edit: " + owner.name) if owner else "Object mode")
+            box.label(text=("Edit: " + workspace.scope_label()) if owner else "Object mode")
             box.label(text="Subtract / Cutters" if workspace.subtract else "Add / Solids")
             if not busy:
                 count = len(workspace.selections) if owner else sum(workspace.accepts(o) for o in context.selected_objects)
@@ -1962,6 +2003,9 @@ class HL_PT_blockout(bpy.types.Panel):
                 box.label(text="Hold Shift: off grid")
             elif op.tool=='DRAW':
                 box.label(text="Draw: " + bs.NAMES[op.shape])
+                if owner:
+                    box.label(text=('Destination: ' + op.workspace_scope) if getattr(op,'draw_target_locked',False)
+                        else 'Start on an Edit object, or use active')
                 stages={"HOVER":"Click: start shape", "LINE":"Click: set length", "WIDTH":"Click: set width", "HEIGHT":"Click: confirm height", "POLY":"Click: next corner; Enter: close"}
                 if op._upright():
                     stages.update(LINE="Click: set top edge", WIDTH="Click: set opening height", HEIGHT="Click: confirm depth")
@@ -1980,7 +2024,7 @@ class HL_PT_blockout(bpy.types.Panel):
             else:
                 box.label(text=blockedit.NAMES.get(op.tool,op.tool))
                 if op.tool=='CUT':
-                    for title,scope in (('1  Clicked brush','BRUSH'),('2  All brushes in object','OBJECT')):
+                    for title,scope in (('1  Clicked brush','BRUSH'),('2  All brushes in clicked object','OBJECT')):
                         box.operator('hammerless.blockout_tool_menu_action',text=title,depress=(getattr(op,'cut_all',False)==(scope=='OBJECT'))).action='CUT_SCOPE:'+scope
                 if op.edit_text: box.label(text=op.edit_text)
                 for title,action in tool_menu_actions(op):

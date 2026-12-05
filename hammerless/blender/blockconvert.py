@@ -1,7 +1,7 @@
 """Convert selected additive source brushes into an ordinary local cutter."""
 import bpy
 from mathutils import Vector
-from . import blockcut, blockedit, blockgrid
+from . import blockcut, blockedit, blockgrid, blocksession
 from .brushtools import write_brushes
 
 
@@ -12,13 +12,14 @@ def _remove_mesh(mesh):
         except ReferenceError: pass
 
 
-def convert(context, selections, owner, upm):
-    """Move selected source brushes to one local cutter. Return [the new cutter].
+def _selected_object(item):
+    # A renamed object retains its selection; a deleted object's name must not
+    # redirect a stale selection to a new object with the same name.
+    uid = item.get('uid')
+    return blocksession.resolve_object(uid) if uid else bpy.data.objects.get(item['hit'][0])
 
-    Keeping an empty owner when every brush is converted deliberately preserves
-    local scope: converting geometry must never silently create a global cutter.
-    Caller owns the undo step and refreshes workspace visibility/selection.
-    """
+
+def _plan(selections, owner, upm):
     if owner is None or not blockgrid.is_blockout(owner) or blockgrid.is_cutter(owner):
         raise ValueError('Select additive brushes inside a solid object first')
     if blockcut.protected(owner):
@@ -26,11 +27,18 @@ def convert(context, selections, owner, upm):
     parts, records = blockcut.read(owner, upm)
     indices = set()
     for item in selections:
-        name, loc, normal = item['hit']
-        if name != owner.name:
+        _name, loc, normal = item['hit']
+        if _selected_object(item) != owner:
             raise ValueError('Only additive brushes in the editing object can be converted')
         normal, loc = Vector(normal), Vector(loc) * upm
-        found = blockedit.find_piece(parts, normal, loc.dot(normal), loc)
+        source_index = item.get('source_index')
+        pick_parts = parts
+        if type(source_index) is int:
+            if not 0 <= source_index < len(parts):
+                raise ValueError('Selected source brush changed; select it again')
+            pick_parts = [(sides, convex and i == source_index, raw)
+                          for i, (sides, convex, raw) in enumerate(parts)]
+        found = blockedit.find_piece(pick_parts, normal, loc.dot(normal), loc)
         if found is None:
             raise ValueError('Pick a source brush face before converting')
         if not parts[found[0]][1]:
@@ -39,9 +47,22 @@ def convert(context, selections, owner, upm):
     if not indices: raise ValueError('Select at least one whole brush')
     chosen = [raw for i, (_s, _c, raw) in enumerate(parts) if i in indices]
     remain = [raw for i, (_s, _c, raw) in enumerate(parts) if i not in indices]
+    return chosen, remain, records
+
+
+def convert(context, selections, owner, upm):
+    """Move selected source brushes to one local cutter. Return [the new cutter].
+
+    Keeping an empty owner when every brush is converted deliberately preserves
+    local scope: converting geometry must never silently create a global cutter.
+    Caller owns the undo step and refreshes workspace visibility/selection.
+    """
+    chosen, remain, records = _plan(selections, owner, upm)
     backup = owner.data.copy()
+    backup.use_fake_user = False
     source = blockcut.source(owner)
     saved_source = source.copy() if source is not None else None
+    if saved_source is not None: saved_source.use_fake_user = False
     saved_flags = {key:owner.get(key) for key in (blockcut.STAMP,blockcut.CONFLICT)}
     cutter = None
     try:
@@ -88,3 +109,39 @@ def convert(context, selections, owner, upm):
     finally:
         _remove_mesh(backup)
         _remove_mesh(saved_source)
+
+
+def convert_many(context, selections, owners, upm):
+    """Convert across an Edit group, retaining each brush's original local owner.
+
+    Either every owner succeeds or all geometry and cutter caches are restored.
+    The caller owns selection refresh and the single undo step.
+    """
+    from .blocktransaction import GeometryTransaction
+    allowed = set(owners)
+    groups = {}
+    for item in selections:
+        obj = _selected_object(item)
+        if obj not in allowed or not blocksession.target_valid(obj, context):
+            raise ValueError('Selection changed; select visible brushes in the Edit group again')
+        groups.setdefault(obj, []).append(item)
+    if not groups:
+        raise ValueError('Select at least one whole brush')
+    # Validate every pick before making any cutter or replacing source geometry.
+    for obj, items in groups.items():
+        _plan(items, obj, upm)
+    watched = [obj for obj in context.view_layer.objects if obj is not None
+               and (blockgrid.is_blockout(obj) or blockgrid.is_cutter(obj))]
+    created = []
+    with GeometryTransaction(watched):
+        try:
+            for obj, items in groups.items():
+                created.extend(convert(context, items, obj, upm))
+        except Exception:
+            # Delete created objects before the transaction cleans up their
+            # meshes. Existing objects/datablocks remain pinned for rollback.
+            for cutter in reversed(created):
+                bpy.data.objects.remove(cutter, do_unlink=True)
+            context.view_layer.update()
+            raise
+    return created

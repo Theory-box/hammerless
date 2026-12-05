@@ -54,16 +54,37 @@ def resolve_object(uid):
 
 
 def bind_owner(op, obj):
-    op.owner_uid = identity(obj)
-    op.owner_name = obj.name if obj else ''
-    if op.owner_uid:
-        _objects[op.owner_uid] = obj
+    bind_owners(op, [obj] if obj is not None else [], obj)
+
+
+def bind_owners(op, objects, active=None):
+    """Capture Edit membership without joining objects or depending on names."""
+    unique = {identity(obj): obj for obj in objects if obj is not None}
+    unique.pop(None, None)
+    op.owner_uids = tuple(unique)
+    if identity(active) not in unique:
+        active = next(iter(unique.values()), None)
+    op.owner_uid = identity(active)
+    op.owner_name = active.name if active is not None else ''
+    _objects.update(unique)
+
+
+def owners(op):
+    uids = getattr(op, 'owner_uids', None)
+    if uids is None:
+        single = owner(op)
+        return [single] if single is not None else []
+    return [obj for uid in uids if (obj := resolve_object(uid)) is not None]
 
 
 def owner(op):
     uid = getattr(op, 'owner_uid', None)
     if uid:
         obj = resolve_object(uid)
+        if obj is None:
+            obj = next(iter(owners(op)), None) if hasattr(op, 'owner_uids') else None
+            if obj is not None:
+                op.owner_uid = identity(obj)
         if obj is not None:
             op.owner_name = obj.name
         return obj

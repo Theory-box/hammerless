@@ -144,8 +144,8 @@ def verify(subtract):
 steps += [setup,cutters] + key('LEFT_CTRL') + [lambda:verify(True)]
 steps += key('LEFT_CTRL') + [lambda:verify(False)]
 steps += click(64,32,64) + key('TAB') + key('LEFT_CTRL') + [lambda:verify(True)]
-steps += key('TAB') + [lambda:verify(True),lambda:check(ws.active.owner() is None,'leaving Edit retains Subtract mode')]
-steps += click(24,24,32) + key('TAB')
+steps += key('TAB') + [lambda:verify(False),lambda:check(ws.active.owner() is None,'leaving Edit returns to Add mode')]
+steps += key('LEFT_CTRL') + click(24,24,32) + key('TAB')
 steps += [lambda:check(ws.active.owner_name=='LocalA','entered cutter Edit')]
 steps += key('D') + key('LEFT_CTRL') + [lambda:verify(False),lambda:check(ws.active.owner_name=='A','Add returns to cutter solid owner'),lambda:check(op().workspace_scope=='A','drawing follows restored owner')]
 steps += key('RIGHTMOUSE')

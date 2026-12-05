@@ -25,11 +25,15 @@ try:
     bpy.context.view_layer.update()
     scope = SimpleNamespace()
     blocksession.bind_owner(scope, obj)
+    group = SimpleNamespace()
+    blocksession.bind_owners(group, [obj, other, obj], obj)
+    assert blocksession.owner(group) == obj and blocksession.owners(group) == [obj, other]
     uid = blocksession.identity(obj)
     before = blocksession.snapshot(obj, bpy.context)
     obj.name = 'Renamed'
     other.name = 'Owner'
     assert blocksession.owner(scope) == obj and scope.owner_name == 'Renamed'
+    assert blocksession.owner(group) == obj and blocksession.owners(group) == [obj, other]
     assert blocksession.identity(obj) == uid
     assert blocksession.snapshot_matches(obj, before, bpy.context)
     child = SimpleNamespace(ed={'obj': obj}, workspace_group=[{'obj': other}])
@@ -61,6 +65,9 @@ try:
     bpy.data.objects.remove(obj, do_unlink=True)
     other.name = old_name
     assert blocksession.owner(scope) is None
+    assert blocksession.owner(group) == other and blocksession.owners(group) == [other]
+    blocksession.bind_owner(group, None)
+    assert blocksession.owner(group) is None and blocksession.owners(group) == []
     assert blocksession.resolve_object(uid) is None
     print('BLOCK SESSION PASS: stable rename/delete identity, hidden targets, result/source revisions', flush=True)
 except Exception:

@@ -57,11 +57,11 @@ def available(action):
         if action in ('MOVE','ROTATE','SCALE','DUPLICATE','DELETE','HIDE','ISOLATE','EDIT'):
             return any(active.accepts(o) for o in bpy.context.selected_objects)
         return True
-    if action in ('ROTATE','SCALE'): return False
+    if action in ('ROTATE','SCALE'): return active.component=='BRUSH' and bool(active.selections)
     if action=='MOVE': return active.selected_hit is not None
     if action in EDIT_ACTIONS:
         return (active.component in EDIT_ACTIONS[action] and active.selected_hit is not None
-                and (action in ('HIDE','ISOLATE','DUPLICATE','EXTRUDE','HOLLOW','DELETE') or len(active.selections)==1))
+                and (action in ('HIDE','ISOLATE','DUPLICATE','EXTRUDE','HOLLOW','DELETE','BEVEL') or len(active.selections)==1))
     return True
 
 def selection_hint():
@@ -213,13 +213,15 @@ def draw_badge():
     from . import drawbrush
     op = drawbrush._draw['op']
     owner = active.owner()
-    name=(owner.name[:24]+'...' if len(owner.name)>24 else owner.name) if owner else ''
+    name=active.scope_label()
     scope = 'EDIT · ' + name if owner else 'SHAPE'
     mode = 'SUBTRACT' if active.subtract else 'ADD'
     tool = 'PREVIEW '+active.transform.label if active.transform else op.tool if op else 'SELECT'
     if op and getattr(op,'constraint_axis',None): tool += ' ['+op.constraint_axis+'] '+getattr(op,'constraint_value','')
-    if op and op.tool == 'DRAW': tool += ' · ' + op.shape
-    if op and op.tool=='CUT':tool+=' | '+('ALL BRUSHES IN OBJECT' if getattr(op,'cut_all',False) else 'CLICKED BRUSH')
+    if op and op.tool == 'DRAW':
+        tool += ' · ' + op.shape
+        if getattr(op,'draw_target_locked',False): tool += ' → ' + op.workspace_scope
+    if op and op.tool=='CUT':tool+=' | '+('ALL BRUSHES IN CLICKED OBJECT' if getattr(op,'cut_all',False) else 'CLICKED BRUSH')
     if op and op.tool=='INSET':
         tool+=f' | Border {op.amount:g}'
         if op.plan is None: tool+=' (no valid inset)'
@@ -253,7 +255,7 @@ def draw_badge():
         if op.tool in ('BEVEL','HOLLOW'):hint='Move mouse: thickness | Shift: off grid | Click: confirm | Esc: cancel'
         if op.tool=='BEVEL': hint='Wheel: segments | '+hint
         if op.tool=='INSET': hint='Move mouse / Type: border width | Shift: off grid | Enter/Click: slice | Esc: cancel'
-        if op.tool=='CUT': hint='1: Clicked brush | 2: All brushes in object | X/Y/Z: axis | Ctrl: snap | Click: cut | Right-click: cancel'
+        if op.tool=='CUT': hint='1: Clicked brush | 2: All brushes in clicked object | X/Y/Z: axis | Ctrl: snap | Click: cut | Right-click: cancel'
         if op.tool=='MOVE' and op.sub=='SIDE': hint='L: toggle coplanar faces | '+hint
         if op.tool=='DRAW':
             hint='  '.join(str(i+1)+' '+drawbrush.bs.NAMES[key] for i,key in enumerate(op._shapes()))+' | Ctrl Add/Sub | Shift Free | Esc Back'
@@ -340,7 +342,7 @@ def draw_scope():
 class HL_OT_shape_workspace(bpy.types.Operator):
     bl_idname = 'hammerless.shape_workspace'
     bl_label = 'Shape Workspace'
-    bl_description = 'Select shapes; Tab edits one object; D draws; tap Ctrl switches solids and cutters'
+    bl_description = 'Select shapes; Tab edits the selected objects together; D draws; tap Ctrl switches solids and cutters'
 
     @classmethod
     def poll(cls, context):
@@ -349,9 +351,18 @@ class HL_OT_shape_workspace(bpy.types.Operator):
     def owner(self):
         return blocksession.owner(self)
 
-    def accepts(self, obj):
+    def owners(self):
+        return blocksession.owners(self)
+
+    def scope_label(self):
         owner = self.owner()
-        if owner: return in_scope(obj, owner, self.subtract)
+        count = len(self.owners())
+        return (owner.name + (f' + {count-1} objects' if count > 1 else '')) if owner else ''
+
+    def accepts(self, obj):
+        owners = self.owners()
+        if owners: return any(in_scope(obj, owner, self.subtract) for owner in owners)
+        if getattr(self, 'owner_uids', ()): return False
         return blockgrid.is_cutter(obj) if self.subtract else blockgrid.is_blockout(obj) and not blockgrid.is_cutter(obj)
 
     def visibility(self, context):
@@ -365,7 +376,9 @@ class HL_OT_shape_workspace(bpy.types.Operator):
         owner=self.owner()
         if not self.subtract and owner and blockgrid.is_cutter(owner):
             home=owner.get(blockcut.OWNER)
-            blocksession.bind_owner(self,home if home and not blockgrid.is_cutter(home) else None)
+            homes=[obj.get(blockcut.OWNER) for obj in self.owners() if obj.get(blockcut.SCOPE)=='LOCAL']
+            homes=[obj for obj in homes if obj is not None and not blockgrid.is_cutter(obj)]
+            blocksession.bind_owners(self,homes,home)
         self.clear_selection();self.hover_lines=[];self.hover_fill=[];self.hover_points=[]
         for obj in list(context.selected_objects):
             if not self.accepts(obj):obj.select_set(False)
@@ -373,6 +386,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
 
     def refresh_history(self, context):
         self.history_dirty=False
+        self.pending_selection=None
         self.transform=None;self.drag_start=None;self.box_drag=None;self.ctrl_down=None;self.pending=None
         if self.owner_name and self.owner() is None:
             blocksession.bind_owner(self,None);self.subtract=False
@@ -385,6 +399,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
         self.edit_points=[]; self.edit_edges=[];self.hover_points=[]
         owner = self.owner()
         if not owner: return
+        members = self.owners()
         for obj in context.view_layer.objects:
             if self.accepts(obj) and blocksession.target_valid(obj,context):
                 matrix=obj.matrix_world
@@ -392,7 +407,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
                 self.edit_edges.extend(tuple(matrix @ obj.data.vertices[i].co) for e in obj.data.edges for i in e.vertices)
         points = []
         for obj in context.view_layer.objects:
-            if not blockgrid.is_blockout(obj) or blockgrid.is_cutter(obj) or obj == owner or not blocksession._visible(obj,context): continue
+            if not blockgrid.is_blockout(obj) or blockgrid.is_cutter(obj) or obj in members or not blocksession._visible(obj,context): continue
             mesh = obj.data; mesh.calc_loop_triangles(); matrix = obj.matrix_world
             points.extend(tuple(matrix @ mesh.vertices[i].co) for tri in mesh.loop_triangles for i in tri.vertices)
         if points:
@@ -432,9 +447,10 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             if uid not in self.selection_sources:self.selection_sources[uid]=blocksession.snapshot(obj,context)
 
     def validate_selection(self, context):
+        from .blockselection_result import selection_snapshot_matches
         for uid,stamp in getattr(self,'selection_sources',{}).items():
             obj=blocksession.resolve_object(uid)
-            if not blocksession.snapshot_matches(obj,stamp,context) or not self.accepts(obj):
+            if not selection_snapshot_matches(obj,stamp,context) or not self.accepts(obj):
                 self.clear_selection();return False
         for item in self.selections:
             if item.get('uid'):
@@ -509,6 +525,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
         for key in self.gizmo_before: setattr(self.space,key,False)
         self.area = context.area; self.pending = None; self.child = False
         self.transform = None; self.drag_start = None; self.box_drag = None
+        self.pending_selection=None
         blocksession.bind_owner(self,None)
         self.subtract = False; self.component = 'CORNER'
         self.finished=False
@@ -534,7 +551,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
 
     def status(self):
         owner = self.owner()
-        scope = 'EDIT ' + owner.name if owner else 'SHAPE'
+        scope = 'EDIT ' + self.scope_label() if owner else 'SHAPE'
         self.area.header_text_set(None)
         bpy.context.workspace.status_text_set(f'{scope} | {"SUBTRACT" if self.subtract else "ADD"} | SELECT | '+selection_hint()+' | Right click menu')
         self.area.tag_redraw()
@@ -573,23 +590,44 @@ class HL_OT_shape_workspace(bpy.types.Operator):
         self.finish(context);blocksession.retired(self)
 
     def switch_scope(self, context):
-        if self.owner(): blocksession.bind_owner(self,None)
+        if self.owner():
+            # Drawing may have changed Blender's native active/selected set.
+            # Return to Add mode with the solid owners selected, even when
+            # leaving a cutter Edit group. Global cutters have no solid owner.
+            primary=self.owner()
+            solid=lambda obj:obj.get(blockcut.OWNER) if blockgrid.is_cutter(obj) else obj
+            primary=solid(primary)
+            selected=list(dict.fromkeys(solid(obj) for obj in self.owners()))
+            selected=[obj for obj in selected if blocksession.target_valid(obj,context) and not blockgrid.is_cutter(obj)]
+            for obj in list(context.selected_objects):obj.select_set(False)
+            for obj in selected:obj.select_set(True)
+            context.view_layer.objects.active=primary if primary in selected else next(iter(selected),None)
+            blocksession.bind_owner(self,None)
+            self.subtract=False
         else:
             selected=[obj for obj in context.selected_objects if self.accepts(obj) and obj.visible_get()]
             obj = context.view_layer.objects.active
             if obj not in selected:obj=selected[-1] if selected else None
             if obj is None:
                 self.report({'INFO'}, 'Select a shape or cutter first'); return
-            blocksession.bind_owner(self,obj); self.subtract = blockgrid.is_cutter(obj)
+            blocksession.bind_owners(self,selected,obj); self.subtract = blockgrid.is_cutter(obj)
         self.hover_lines = []; self.selected_lines = []; self.selected_hit = None
         self.hover_fill=[]; self.clear_selection()
         self.visibility(context); self.rebuild_dim(context); self.selection_visuals(context); self.status()
 
     def begin_transform(self, context, event, kind, duplicate=False):
-        from .blocktransform import TransformSession
-        objects=[o for o in context.selected_objects if self.accepts(o) and blocksession.target_valid(o,context)]
-        self.transform=TransformSession(objects,kind,context.scene.hammerless.units_per_meter,
-            context.scene.hl_blockout.grid,(event.mouse_region_x,event.mouse_region_y),duplicate)
+        from .blocktransform import TransformSession, BrushTransformSession
+        try:
+            if self.owner():
+                self.transform=BrushTransformSession(context,self.selections,kind,context.scene.hammerless.units_per_meter,
+                    context.scene.hl_blockout.grid,(event.mouse_region_x,event.mouse_region_y))
+                objects=self.transform.objects
+            else:
+                objects=[o for o in context.selected_objects if self.accepts(o) and blocksession.target_valid(o,context)]
+                self.transform=TransformSession(objects,kind,context.scene.hammerless.units_per_meter,
+                    context.scene.hl_blockout.grid,(event.mouse_region_x,event.mouse_region_y),duplicate)
+        except (ValueError,RuntimeError) as ex:
+            self.transform=None;self.report({'WARNING'},str(ex));return
         self.transform_sources=[(blocksession.identity(o),blocksession.snapshot(o,context)) for o in objects]
         point=view3d_utils.location_3d_to_region_2d(context.region,context.region_data,self.transform.pivot)
         if point is not None: self.transform.pivot_screen=point
@@ -649,7 +687,14 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             if event.type in ('RET','NUMPAD_ENTER','LEFTMOUSE'):
                 if self.transform.error:
                     self.report({'WARNING'},self.transform.error);return {'RUNNING_MODAL'}
-                self.transform.commit(context,duplicate_objects)
+                transform=self.transform
+                try:
+                    transform.commit(context,duplicate_objects)
+                except (ValueError,RuntimeError) as ex:
+                    self.report({'WARNING'},str(ex));return {'RUNNING_MODAL'}
+                if hasattr(transform,'selection_results'):
+                    self.selections=transform.selection_results(context)
+                    self.remember_selection(context);self.choose_primary()
                 self.transform=None;self.selected_lines=[];self.hover_lines=[];self.hover_fill=[];self.hover_points=[]
                 bpy.ops.ed.undo_push(message='Transform Shapes')
                 self.rebuild_dim(context);self.selection_visuals(context);self.status();return {'RUNNING_MODAL'}
@@ -696,8 +741,19 @@ class HL_OT_shape_workspace(bpy.types.Operator):
                     return {'PASS_THROUGH'}
                 if event.type in ('WHEELUPMOUSE','WHEELDOWNMOUSE','WHEELINMOUSE','WHEELOUTMOUSE') and drawbrush._draw['op'].tool=='BEVEL': return {'RUNNING_MODAL'}
                 return {'PASS_THROUGH'} if event.type in drawbrush.NAVIGATION or context.region is None or context.region.type != 'WINDOW' else {'RUNNING_MODAL'}
-            self.child = False; self.selected_lines = []; self.selected_hit = None
-            self.hover_fill=[]; self.clear_selection()
+            self.child = False
+            self.hover_lines=[];self.hover_fill=[];self.hover_points=[]
+            payload=getattr(self,'pending_selection',None)
+            self.pending_selection=None
+            if payload is not None:
+                from . import blockselection_result
+                self.selections=blockselection_result.take_package(payload,context,self.accepts) or []
+                self.remember_selection(context);self.choose_primary()
+            else:
+                # Cancel leaves the previous selection intact if its sources
+                # still exist unchanged. A failed/externally invalidated plan
+                # must not leave stale source indices behind.
+                self.validate_selection(context)
             self.visibility(context); self.rebuild_dim(context); self.selection_visuals(context); self.status()
             return {'RUNNING_MODAL'}
         if getattr(self,'box_drag',None) is not None:
@@ -775,7 +831,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             if not available(action):return {'RUNNING_MODAL'}
             from . import blockconvert
             try:
-                cutter=blockconvert.convert(context,self.selections,self.owner(),context.scene.hammerless.units_per_meter)
+                cutter=blockconvert.convert_many(context,self.selections,self.owners(),context.scene.hammerless.units_per_meter)
             except ValueError as ex:
                 self.report({'WARNING'},str(ex));return {'RUNNING_MODAL'}
             self.clear_selection();self.hover_lines=[];self.hover_fill=[];self.hover_points=[]
@@ -805,7 +861,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             return {'RUNNING_MODAL'}
         edit_actions = {'MOVE':'MOVE','EXTRUDE':'EXTRUDE','INSET':'INSET','BEVEL':'BEVEL','CUT':'CUT','HOLLOW':'HOLLOW','DUPLICATE':'DUP'}
         if owner and action in edit_actions:
-            if action not in ('MOVE','CUT','DUPLICATE','EXTRUDE','HOLLOW') and len(self.selections)>1:
+            if action not in ('MOVE','CUT','DUPLICATE','EXTRUDE','HOLLOW','BEVEL') and len(self.selections)>1:
                 self.report({'INFO'},'Select one component for this operation');return {'RUNNING_MODAL'}
             bpy.ops.hammerless.draw_brush('INVOKE_DEFAULT', mode='CARVE' if self.subtract else 'ADD',
                 workspace_scope=owner.name, workspace_edit=edit_actions[action], workspace_sub=self.component, workspace_drag=drag)
@@ -830,7 +886,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
                     self.rebuild_dim(context);self.selection_visuals(context);self.status();return {'RUNNING_MODAL'}
                 if child.hot is not None:
                     primary=child.hot;group=[];invalid=False
-                    if action in ('MOVE','DUPLICATE','EXTRUDE','HOLLOW'):
+                    if action in ('MOVE','DUPLICATE','EXTRUDE','HOLLOW','BEVEL'):
                         for item in self.selections[:-1]:
                             target=bpy.data.objects.get(item['hit'][0])
                             if target is None:
@@ -859,8 +915,8 @@ class HL_OT_shape_workspace(bpy.types.Operator):
                 child._status(context)
             return {'RUNNING_MODAL'}
         if action in ('MOVE','ROTATE','SCALE','DUPLICATE'):
-            if owner:
-                self.report({'INFO'}, 'Use Shape Mode for object rotation and scaling')
+            if owner and action in ('ROTATE','SCALE'):
+                self.begin_transform(context,event,action)
             elif any(self.accepts(o) for o in context.selected_objects):
                 for obj in list(context.selected_objects):
                     if not self.accepts(obj): obj.select_set(False)
@@ -871,29 +927,18 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             if action=='REVEAL':
                 only=None
                 if owner:
-                    only=[o for o in context.view_layer.objects if o==owner or o.get('hl_hidden_owner')==owner
-                        or o.get(blockcut.OWNER)==owner]
+                    members=self.owners()
+                    only=[o for o in context.view_layer.objects if o in members or o.get('hl_hidden_owner') in members
+                        or o.get(blockcut.OWNER) in members]
                 blockedit.show_all(context,upm,only)
             elif owner:
                 if self.selected_hit is None:
                     self.report({'INFO'},'Select a brush first');return {'RUNNING_MODAL'}
-                by_object={}
-                for item in self.selections:
-                    name,loc,normal=item['hit'];target=bpy.data.objects.get(name)
-                    if target is None:continue
-                    parts,_records=blockcut.read(target,upm)
-                    found=blockedit.find_piece(parts,Vector(normal),Vector(loc).dot(Vector(normal))*upm,Vector(loc)*upm)
-                    index=item.get('source_index')
-                    if index is not None and 0<=index<len(parts):by_object.setdefault(target,set()).add(index)
-                    elif found is not None:by_object.setdefault(target,set()).add(found[0])
-                for target,indices in by_object.items():
-                    parts,_records=blockcut.read(target,upm)
-                    hidden=indices if action=='HIDE' else [i for i in range(len(parts)) if i not in indices]
-                    blockedit.hide_parts(target,hidden,upm)
-                if action=='ISOLATE':
-                    for other in context.view_layer.objects:
-                        if other not in by_object and self.accepts(other):
-                            other[blockedit.HIDDEN]='';other.hide_set(True)
+                from . import blocktransaction
+                try:
+                    blocktransaction.hide_brushes(context,self.selections,self.accepts,upm,isolate=action=='ISOLATE')
+                except (ValueError,RuntimeError) as ex:
+                    self.report({'WARNING'},str(ex));return {'RUNNING_MODAL'}
             else:
                 selected=set(context.selected_objects)
                 for obj in context.view_layer.objects:
@@ -912,7 +957,8 @@ class HL_OT_shape_workspace(bpy.types.Operator):
                     blocktransaction.delete_objects(context,[o for o in context.selected_objects if self.accepts(o)],upm))
             except (ValueError,RuntimeError) as ex:
                 self.report({'WARNING'},str(ex));return {'RUNNING_MODAL'}
-            if self.owner_name in deleted:blocksession.bind_owner(self,None);self.subtract=False
+            if self.owner_name in deleted and self.owner() is None:
+                blocksession.bind_owner(self,None);self.subtract=False
             self.clear_selection();self.hover_lines=[];self.hover_fill=[];self.hover_points=[]
             self.visibility(context);self.rebuild_dim(context);self.selection_visuals(context);self.status()
             bpy.ops.ed.undo_push(message='Delete Brushes' if owner else 'Delete Shapes')

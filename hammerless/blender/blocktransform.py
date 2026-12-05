@@ -198,3 +198,118 @@ class TransformSession:
             raise
         blockgrid.touch()
         return targets
+
+
+class BrushTransformSession(TransformSession):
+    """Use the same custom transform controls on selected source brushes only.
+
+    The pivot is the selected brushes' shared bounding-box center. Objects and
+    their hierarchy stay intact; unselected source pieces do not move with them.
+    """
+    def __init__(self, context, selections, kind, upm, grid, mouse):
+        import bpy
+        from . import blockedit, blocksession
+        if kind not in ('ROTATE', 'SCALE'):
+            raise ValueError('Brush transform supports rotation and scaling')
+        super().__init__([], kind, upm, grid, mouse)
+        self.groups = {}
+        for item in selections:
+            uid = item.get('uid')
+            obj = blocksession.resolve_object(uid) if uid else bpy.data.objects.get(item['hit'][0])
+            if not blocksession.target_valid(obj, context) or blockcut.protected(obj):
+                raise ValueError('Select visible, editable source brushes first')
+            if obj not in self.groups:
+                parts, records = blockcut.read(obj, upm)
+                self.groups[obj] = (parts, records, set())
+            parts, _records, indices = self.groups[obj]
+            index = item.get('source_index')
+            normal = Vector(item['hit'][2]); point = Vector(item['hit'][1]) * upm
+            if type(index) is int:
+                if not 0 <= index < len(parts):
+                    raise ValueError('Selected source brush changed; select it again')
+                pick_parts = [(sides, convex and i == index, raw) for i, (sides, convex, raw) in enumerate(parts)]
+            else:
+                pick_parts = parts
+            found = blockedit.find_piece(pick_parts, normal, normal.dot(point), point)
+            if found is None or not parts[found[0]][1]:
+                raise ValueError('Select convex source brushes before transforming')
+            indices.add(found[0])
+        if not self.groups:
+            raise ValueError('Select at least one whole brush')
+        self.objects = list(self.groups)
+        self.sources = [(blocksession.identity(obj), blocksession.snapshot(obj, context)) for obj in self.objects]
+        points = []
+        self.wire = []
+        for parts, _records, indices in self.groups.values():
+            for index in sorted(indices):
+                piece = parts[index][2]
+                points.extend(Vector(p) / upm for face in piece.faces for p in face)
+                self.wire.extend(Vector(p) / upm for face in piece.faces for i, a in enumerate(face)
+                                 for p in (a, face[(i+1) % len(face)]))
+        if not points:
+            raise ValueError('Selected brushes have no geometry')
+        self.lo = Vector(tuple(min(p[i] for p in points) for i in range(3)))
+        self.hi = Vector(tuple(max(p[i] for p in points) for i in range(3)))
+        self.pivot = (self.lo + self.hi) * .5
+        self.lines = [tuple(p) for p in self.wire]
+
+    def plans(self):
+        from ..core.csg import Piece
+        from .brushtools import _Side
+        # Source pieces/UV projections use game units; controls use Blender units.
+        matrix = Matrix.Scale(self.upm, 4) @ self.matrix @ Matrix.Scale(1 / self.upm, 4)
+        inverse = matrix.inverted()
+        normals = inverse.transposed().to_3x3()
+        plans = []
+        for obj, (parts, records, indices) in self.groups.items():
+            result = [raw for _sides, _convex, raw in parts]
+            mappings = dict(records)
+            # Source reads normally assign unique face tags. Still keep every
+            # transformed projection private: shared records must not rotate UVs
+            # on an unselected brush or overwrite a special cutter-face record.
+            selected_tags = sorted({tag for index in indices for _n, _d, tag in parts[index][2].sides})
+            next_tag = max(records, default=0) + 1
+            tags = {tag: next_tag + i for i, tag in enumerate(selected_tags)}
+            for tag, new_tag in tags.items():
+                rec = records.get(tag)
+                if rec is not None:
+                    uv = ((lambda p, mapping=rec.uv, inv=inverse: mapping(inv @ Vector(p)))
+                          if rec.uv is not None else None)
+                    mappings[new_tag] = _Side(rec.material, uv, rec.painted, rec.smooth,
+                        (tags.get(adjacent, adjacent) for adjacent in rec.sharp_tags))
+            for index in sorted(indices):
+                raw = parts[index][2]
+                faces = [[tuple(matrix @ Vector(p)) for p in face] for face in raw.faces]
+                sides = []
+                for (normal, _d, tag), face in zip(raw.sides, faces):
+                    n = (normals @ Vector(normal)).normalized()
+                    sides.append((tuple(n), n.dot(Vector(face[0])), tags[tag]))
+                piece = Piece(sides, faces)
+                if (any(not math.isfinite(v) for face in faces for p in face for v in p)
+                        or abs(piece.volume()) < 1e-3):
+                    raise ValueError('Transform would collapse a selected brush')
+                result[index] = piece
+            plans.append((obj, result, mappings))
+        return plans
+
+    def commit(self, context, duplicate_fn=None):
+        from . import blockedit, blocksession
+        from .blocktransaction import GeometryTransaction
+        if self.error:
+            raise ValueError(self.error)
+        if any(not blocksession.target_valid(obj := blocksession.resolve_object(uid), context)
+               or not blocksession.snapshot_matches(obj, stamp, context) for uid, stamp in self.sources):
+            raise ValueError('Selected brushes changed or became hidden; start the transform again')
+        plans = self.plans()  # Validate every brush before replacing any geometry.
+        watched = [obj for obj in context.view_layer.objects if obj is not None and
+                   (blockgrid.is_blockout(obj) or blockgrid.is_cutter(obj) or blockcut.source(obj) is not None)]
+        with GeometryTransaction(watched):
+            for obj, pieces, records in plans:
+                blockedit.write(obj, pieces, records, self.upm)
+        blockgrid.touch()
+        return self.objects
+
+    def selection_results(self, context):
+        from .blockselection_result import brush_selection
+        return [item for obj, (_parts, _records, indices) in self.groups.items()
+                for index in sorted(indices) if (item := brush_selection(obj, index, context)) is not None]

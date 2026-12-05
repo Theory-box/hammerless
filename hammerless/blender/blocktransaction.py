@@ -142,3 +142,72 @@ def delete_brushes(context, selections, accept, upm):
         if remaining or preserve:changes.append((obj,remaining,records))
         else:doomed.extend([obj]+children)
     return _delete(context,doomed,changes,upm)
+
+
+def hide_brushes(context, selections, accept, upm, isolate=False):
+    """Hide/isolate source brushes across the Edit group as one atomic operation.
+
+    Mesh rollback alone is insufficient: hiding also creates fragment objects,
+    changes visibility/hidden tags, and can change Blender's native selection.
+    """
+    from . import blockedit, blocksession
+    groups = {}
+    for item in selections:
+        name, loc, normal = item['hit']
+        uid = item.get('uid')
+        obj = blocksession.resolve_object(uid) if uid else bpy.data.objects.get(name)
+        if not blocksession.target_valid(obj, context) or not accept(obj) or blockcut.protected(obj):
+            raise ValueError('Selection changed or has protected edits; select visible brushes again')
+        parts, _records = blockcut.read(obj, upm)
+        n, point = Vector(normal), Vector(loc) * upm
+        source_index = item.get('source_index')
+        pick_parts = parts
+        if type(source_index) is int:
+            if not 0 <= source_index < len(parts):
+                raise ValueError('Selected source brush changed; select it again')
+            pick_parts = [(sides, convex and i == source_index, raw)
+                          for i, (sides, convex, raw) in enumerate(parts)]
+        found = blockedit.find_piece(pick_parts, n, point.dot(n), point)
+        if found is None:
+            raise ValueError('Select source brushes before hiding')
+        groups.setdefault(obj, [len(parts), set()])[1].add(found[0])
+    if not groups:
+        raise ValueError('Select at least one whole brush')
+    watched = [obj for obj in context.view_layer.objects if obj is not None
+               and (blockgrid.is_blockout(obj) or blockgrid.is_cutter(obj))]
+    before_objects = set(bpy.data.objects)
+    visibility = {obj: obj.hide_get() for obj in watched}
+    hidden_flags = {obj: obj.get(blockedit.HIDDEN) for obj in watched}
+    selected = {obj for obj in context.view_layer.objects if obj is not None and obj.select_get()}
+    active = context.view_layer.objects.active
+    try:
+        with GeometryTransaction(watched):
+            try:
+                for obj, (count, indices) in groups.items():
+                    hidden = [i for i in range(count) if i not in indices] if isolate else indices
+                    blockedit.hide_parts(obj, hidden, upm)
+                if isolate:
+                    for obj in watched:
+                        if obj not in groups and accept(obj) and blocksession.target_valid(obj, context):
+                            obj[blockedit.HIDDEN] = ''
+                            obj.hide_set(True)
+            except Exception:
+                # Remove operation-created fragments before the mesh transaction
+                # releases pinned originals and disposes of replacement meshes.
+                for obj in set(bpy.data.objects) - before_objects:
+                    bpy.data.objects.remove(obj, do_unlink=True)
+                raise
+    except Exception:
+        for obj, value in hidden_flags.items():
+            if value is None:
+                if blockedit.HIDDEN in obj: del obj[blockedit.HIDDEN]
+            else:
+                obj[blockedit.HIDDEN] = value
+            obj.hide_set(visibility[obj])
+        for obj in context.view_layer.objects:
+            if obj is not None:
+                obj.select_set(obj in selected)
+        context.view_layer.objects.active = active
+        blockgrid.touch()
+        raise
+    blockgrid.touch()
