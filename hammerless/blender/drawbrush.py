@@ -1163,6 +1163,10 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
                 if self.workspace_drag and self.stage=='EDIT' and event.type=='LEFTMOUSE' and event.value=='RELEASE':
                     self._end(context);return {'CANCELLED'}
                 return {'PASS_THROUGH'}
+            if getattr(blockworkspace.active,'history_dirty',False):
+                # External undo invalidates preview/source references. Return to
+                # selection; the parent refreshes against the restored scene.
+                self._end(context);return {'CANCELLED'}
         action=getattr(self,'menu_action',None)
         if action:
             self.menu_action=None
@@ -1294,7 +1298,9 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             return {"RUNNING_MODAL"}
         if event.type in ("LEFT_CTRL", "RIGHT_CTRL"):
             # (a tap of Ctrl, nothing clicked or pressed meanwhile: cutter mode on or off. Held, it snaps as ever)
-            if event.value == "PRESS" and not getattr(event, "is_repeat", False):
+            if event.shift or event.alt or event.oskey:
+                self.tap = None
+            elif event.value == "PRESS" and not getattr(event, "is_repeat", False):
                 self.tap = (time.monotonic(), self.mouse_px)
             elif event.value == "RELEASE" and self.tap is not None:
                 when, px = self.tap
@@ -1575,6 +1581,7 @@ class HL_OT_draw_brush(blockedit.EditTools, bpy.types.Operator):
             workspace.hover_lines=[];workspace.hover_fill=[]
             workspace.rebuild_dim(context)
             workspace.selection_visuals(context)
+            workspace.history_dirty=False
         self._status(context)
         return {"RUNNING_MODAL"}
 

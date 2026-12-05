@@ -13,6 +13,10 @@ active = None
 menu_draws = 0
 overlay_error = None
 
+def history_changed(*_args):
+    # Rebuild on the next viewport event, not inside Blender's undo handler.
+    if active is not None: active.history_dirty = True
+
 def capture_overlay(fn):
     def guarded():
         global overlay_error
@@ -348,6 +352,14 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             if not self.accepts(obj):obj.select_set(False)
         self.visibility(context);self.rebuild_dim(context);self.selection_visuals(context);self.status()
 
+    def refresh_history(self, context):
+        self.history_dirty=False
+        self.transform=None;self.drag_start=None;self.ctrl_down=None;self.pending=None
+        if self.owner_name and self.owner() is None:
+            self.owner_name='';self.subtract=False
+        self.clear_selection();self.hover_lines=[];self.hover_fill=[];self.hover_points=[]
+        self.visibility(context);self.rebuild_dim(context);self.selection_visuals(context);self.status()
+
     def rebuild_dim(self, context):
         self.dim_batch = None
         self.edit_points=[]; self.edit_edges=[];self.hover_points=[]
@@ -398,6 +410,9 @@ class HL_OT_shape_workspace(bpy.types.Operator):
         self.area = context.area; self.pending = None; self.child = False
         self.transform = None; self.drag_start = None
         self.owner_name = ''; self.subtract = False; self.component = 'CORNER'
+        self.history_dirty=False
+        for handlers in (bpy.app.handlers.undo_post,bpy.app.handlers.redo_post):
+            if history_changed not in handlers:handlers.append(history_changed)
         self.ctrl_down = None; self.hover_lines = []; self.dim_batch = None
         self.selected_hit = None; self.selected_mouse = None; self.selected_lines = []; self.selected_face = -1; self.selected_component = None
         self.edit_points=[]; self.edit_edges=[]; self.hover_fill=[]; self.clear_selection();self.hover_points=[]
@@ -422,6 +437,8 @@ class HL_OT_shape_workspace(bpy.types.Operator):
     def finish(self, context):
         global active
         active = None
+        for handlers in (bpy.app.handlers.undo_post,bpy.app.handlers.redo_post):
+            if history_changed in handlers:handlers.remove(history_changed)
         self.transform = None
         try:
             for key,value in self.gizmo_before.items(): setattr(self.space,key,value)
@@ -534,6 +551,12 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             return self.finish(context)
         if event.type=='WINDOW_DEACTIVATE':
             self.ctrl_down=None;self.drag_start=None;return {'PASS_THROUGH'}
+        if (getattr(self,'history_dirty',False) and context.area==self.area
+                and context.region is not None and context.region.type=='WINDOW'
+                and pointer_in_view(context,event) and drawbrush._draw['op'] is None):
+            self.child=False
+            self.refresh_history(context)
+            return {'RUNNING_MODAL'}
         if self.child:
             if drawbrush._draw['op'] is not None:
                 if context.area!=self.area or context.region is None or context.region.type!='WINDOW' or not pointer_in_view(context,event):
@@ -564,6 +587,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
                 self.selected_hit = None; self.selected_lines = []; self.hover_lines = []
                 self.hover_fill=[];self.clear_selection()
                 self.visibility(context); self.rebuild_dim(context); self.selection_visuals(context); self.status()
+                self.history_dirty=False
             return {'RUNNING_MODAL'}
         # Popup clicks end with a release; keep queued actions until dispatch can run.
         deferred = (event.type in drawbrush.NAVIGATION or
@@ -582,7 +606,8 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             self.drag_start=None;self.ctrl_down=None
             return {'PASS_THROUGH'}
         if event.type in ('LEFT_CTRL', 'RIGHT_CTRL'):
-            if event.value == 'PRESS': self.ctrl_down = (time.monotonic(), event.mouse_x, event.mouse_y)
+            if event.shift or event.alt or event.oskey:self.ctrl_down=None
+            elif event.value == 'PRESS': self.ctrl_down = (time.monotonic(), event.mouse_x, event.mouse_y)
             elif event.value == 'RELEASE' and self.ctrl_down:
                 when, x, y = self.ctrl_down; self.ctrl_down = None
                 if time.monotonic()-when < .5 and abs(x-event.mouse_x)+abs(y-event.mouse_y) < 12: action = 'TOGGLE'

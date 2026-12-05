@@ -25,7 +25,8 @@ class TransformSession:
         self.duplicate = duplicate; self.mouse = Vector(mouse)
         self.axis = None; self.numeric = ''; self.error = ''; self.label = kind
         self.matrix = Matrix.Identity(4)
-        self.original = {o.name: o.matrix_world.copy() for o in self.objects}
+        # Names remain editable in the Outliner while this preview is running.
+        self.original = {o: o.matrix_world.copy() for o in self.objects}
         bounds = [blockcut.box(o,blockcut.source(o)) for o in self.objects]
         bounds = [b for b in bounds if b is not None]
         self.lo = Vector(tuple(min(b[0][i] for b in bounds) for i in range(3))) if bounds else Vector((0,0,0))
@@ -122,7 +123,7 @@ class TransformSession:
         previous_selection=list(context.selected_objects)
         targets = duplicate_fn(context,self.objects) if self.duplicate else self.objects
         try:
-            for original, target in zip(self.objects,targets): target.matrix_world=self.matrix @ self.original[original.name]
+            for original, target in zip(self.objects,targets): target.matrix_world=self.matrix @ self.original[original]
             context.view_layer.update()
             blockcut.sync(context)
         except Exception:
@@ -143,7 +144,7 @@ class TransformSession:
                 for original in previous_selection:original.select_set(True)
                 context.view_layer.objects.active=previous_active
             else:
-                for obj in self.objects: obj.matrix_world=self.original[obj.name]
+                for obj in self.objects: obj.matrix_world=self.original[obj]
             context.view_layer.update();blockcut.sync(context)
             raise
         blockgrid.touch()

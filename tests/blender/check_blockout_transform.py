@@ -52,6 +52,20 @@ try:
     assert tuple(snapped.matrix.translation)==(8,16,0)
     snapped.axis='Z';snapped.snap_to(snapped.pivot+Vector((5,6,7)))
     assert tuple(snapped.matrix.translation)==(0,0,7)
+    # Names can change through the Outliner while the modal preview is active.
+    renamed=TransformSession([a],'MOVE',1,8,(0,0));renamed.axis='X';renamed.set_value(8)
+    old_x=a.matrix_world.translation.x
+    a.name='renamed during preview'
+    renamed.commit(bpy.context,ws.duplicate_objects)
+    assert abs(a.matrix_world.translation.x-old_x-8)<1e-5
+    rollback=TransformSession([a],'MOVE',1,8,(0,0));rollback.axis='X';rollback.set_value(8)
+    before=a.matrix_world.copy();a.name='renamed before rollback'
+    from unittest.mock import patch
+    with patch.object(blockcut,'sync',side_effect=[ValueError('injected recut failure'),None]):
+        try:rollback.commit(bpy.context,ws.duplicate_objects)
+        except ValueError:pass
+        else:raise AssertionError('Expected recut failure')
+    assert all(abs(a.matrix_world[i][j]-before[i][j])<1e-5 for i in range(4) for j in range(4))
     blockgrid.unregister()
     assert blockgrid._grid_handler is None and blockgrid.touch not in bpy.app.handlers.depsgraph_update_post
     blockgrid.register()
