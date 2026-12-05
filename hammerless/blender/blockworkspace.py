@@ -50,6 +50,7 @@ EDIT_ACTIONS={'EXTRUDE':{'SIDE'},'INSET':{'SIDE'},'BEVEL':{'EDGE'},'HOLLOW':{'BR
 
 def available(action):
     if active is None: return False
+    if action in ('WALK','FLY'):return active.owner() is None
     if action=='JOIN':
         return not active.owner() and sum(active.accepts(o) for o in bpy.context.selected_objects)>=2
     if action=='SEPARATE':
@@ -74,7 +75,7 @@ def available(action):
 
 def selection_hint():
     if active is None:return ''
-    options=['1 Vertex  2 Edge  3 Face  4 Brush'] if active.owner() else []
+    options=['1 Vertex  2 Edge  3 Face  4 Brush'] if active.owner() else ['2 Walk','3 Fly']
     options+=['A All','Alt+A Deselect','Drag empty: Box','Shift+Drag Add','Ctrl+Drag Remove','D Draw']
     candidates=[('MOVE','G Move'),('ROTATE','R Rotate'),('SCALE','S Scale'),
         ('DUPLICATE','Shift+D Duplicate'),('EXTRUDE','E Extrude'),('INSET','P Inset'),('BEVEL','B Bevel'),
@@ -92,6 +93,12 @@ def pointer_in_view(context,event):
     return not any(r.type!='WINDOW' and r.width>1 and r.height>1 and
                    r.x<=event.mouse_x<r.x+r.width and r.y<=event.mouse_y<r.y+r.height
                    for r in context.area.regions)
+
+
+def navigation_active(context):
+    """Read native modal lifetime so highlights return on its very first redraw."""
+    kind=getattr(active,'navigation',None)
+    return bool(kind and context.window and any(op.bl_idname==kind for op in context.window.modal_operators))
 
 
 def piece_fill(piece, upm):
@@ -207,7 +214,7 @@ class HL_MT_shape_context(bpy.types.Menu):
                    ('Move — G', 'MOVE'), ('Duplicate — Shift+D', 'DUPLICATE')]
         if active and active.owner():
             actions += [('Extrude — E', 'EXTRUDE'), ('Inset — P', 'INSET'), ('Bevel — B', 'BEVEL'), ('Cut — C', 'CUT'), ('Hollow - Shift+O', 'HOLLOW'), ('Separate Selected Brushes','SEPARATE')]
-        else: actions += [('Rotate — R', 'ROTATE'), ('Scale — S', 'SCALE'), ('Join Selected Objects','JOIN')]
+        else: actions += [('Rotate — R', 'ROTATE'), ('Scale — S', 'SCALE'), ('Join Selected Objects','JOIN'), ('Walk — 2','WALK'), ('Fly — 3','FLY')]
         actions += [('Vertex - 1','COMPONENT:CORNER'),('Edge - 2','COMPONENT:EDGE'),('Face - 3','COMPONENT:SIDE'),('Brush - 4','COMPONENT:BRUSH'),('Convert to Subtract','CONVERT_SUBTRACT')]
         actions += [('Hide - H','HIDE'),('Reveal - Alt+H','REVEAL'),('Isolate - Shift+H','ISOLATE')]
         actions += [('Apply Cuts to Selected Brushes' if active and active.owner() else 'Apply Cuts to Selected Objects','APPLY_CUTS')]
@@ -227,6 +234,8 @@ def draw_badge():
     scope = 'EDIT · ' + name if owner else 'SHAPE'
     mode = 'SUBTRACT' if active.subtract else 'ADD'
     tool = 'PREVIEW '+active.transform.label if active.transform else op.tool if op else 'SELECT'
+    navigating=navigation_active(bpy.context)
+    if navigating:tool='BLENDER '+('WALK' if active.navigation=='VIEW3D_OT_walk' else 'FLY')
     if op and getattr(op,'constraint_axis',None):
         from .blocktransform import constraint_name
         tool += ' ['+constraint_name(op.constraint_axis,getattr(op,'constraint_plane',False))+'] '+getattr(op,'constraint_value','')
@@ -262,7 +271,9 @@ def draw_badge():
     blf.draw(0,text)
 
     hint = selection_hint()
-    if op:
+    if navigating:
+        hint='Blender navigation | See status bar for controls'
+    elif op:
         hint='X/Y/Z Axis | Shift+X/Y/Z Plane | Type distance | Ctrl Snap | Shift Free | Enter/Click Confirm | Esc Cancel'
         if op.tool in ('BEVEL','HOLLOW'):hint='Move mouse: thickness | Shift: off grid | Click: confirm | Esc: cancel'
         if op.tool=='BEVEL': hint='Wheel: segments | '+hint
@@ -306,7 +317,7 @@ def draw_scope():
         gpu.state.blend_set('ALPHA'); gpu.state.depth_test_set('LESS_EQUAL'); gpu.state.depth_mask_set(False)
         shader.bind()
         shader.uniform_float('viewProjectionMatrix',bpy.context.region_data.perspective_matrix)
-        selection_mode=not active.child and not active.transform
+        selection_mode=not active.child and not active.transform and not navigation_active(bpy.context)
         if active.dim_batch is not None:
             shader.uniform_float('color', (0, 0, 0, .45))
             active.dim_batch.draw(shader)
@@ -570,6 +581,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
         for key in self.gizmo_before: setattr(self.space,key,False)
         self.area = context.area; self.pending = None; self.child = False
         self.transform = None; self.drag_start = None; self.box_drag = None
+        self.navigation=None
         self.pending_selection=None
         blocksession.bind_owner(self,None)
         self.subtract = False; self.component = 'CORNER'
@@ -770,6 +782,9 @@ class HL_OT_shape_workspace(bpy.types.Operator):
         if not blocksession.context_valid(self,context) or getattr(self.area,'type','VIEW_3D')!='VIEW_3D' or context.mode!='OBJECT':
             if drawbrush._draw['op'] is not None:drawbrush._draw['op']._end(context)
             return self.finish(context)
+        if self.navigation:
+            if navigation_active(context):return {'PASS_THROUGH'}
+            self.navigation=None;self.status();self.area.tag_redraw()
         if blocksession.is_save_event(event):
             self.ctrl_down=None;self.drag_start=None
             return {'PASS_THROUGH'}
@@ -871,6 +886,22 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             if event.type in ('ONE','TWO','THREE','FOUR') and self.owner():
                 self.switch_component(context,('CORNER','EDGE','SIDE','BRUSH')[('ONE','TWO','THREE','FOUR').index(event.type)])
                 return {'RUNNING_MODAL'}
+            if not self.owner() and not event.shift and event.type in ('TWO','THREE'):
+                action='WALK' if event.type=='TWO' else 'FLY'
+        if action in ('WALK','FLY'):
+            if not available(action):return {'RUNNING_MODAL'}
+            self.ctrl_down=None;self.drag_start=None
+            self.hover_lines=[];self.hover_fill=[];self.hover_points=[]
+            # Blender's nested modal owns navigation and its confirm/cancel
+            # events. Keep this workspace alive underneath it, with no custom
+            # movement, keymap, view restoration or selection changes.
+            navigate=bpy.ops.view3d.walk if action=='WALK' else bpy.ops.view3d.fly
+            try:
+                if 'RUNNING_MODAL' in navigate('INVOKE_DEFAULT'):
+                    self.navigation='VIEW3D_OT_walk' if action=='WALK' else 'VIEW3D_OT_fly'
+            except RuntimeError as ex:self.report({'WARNING'},str(ex))
+            self.area.tag_redraw()
+            return {'RUNNING_MODAL'}
         if action and action.startswith('COMPONENT:') and self.owner():
             self.switch_component(context,action.split(':',1)[1]);return {'RUNNING_MODAL'}
         if action in ('SELECT_ALL','DESELECT_ALL'):
