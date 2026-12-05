@@ -196,3 +196,62 @@ Positive checks and rejected candidates:
 The tests are synthetic isolated Blender checks. Positive recovery evidence
 does not establish atomicity for every possible native exception; the injected
 source-mesh leak should be kept distinct from normally reachable state bugs.
+
+## Audit-only round: transform geometry and export integration
+
+Both reviewers expanded into transform preview/commit agreement, geometric
+read/write roundtrips, smoothing metadata and map extraction. No production
+changes or installed-addon changes were made.
+
+Three further findings were reproduced:
+
+1. **World-axis scaling of a rotated brush does not commit its preview.** On a
+   size-2 cube, rotate Z45 then scale X2. The preview's expected volume is 16,
+   but the committed transform produces approximately 20; maximum vertex
+   disagreement is 0.823 Blender units. Rotate Z30 / scale Y0.5 also disagrees.
+   Controls with an unrotated axis scale or rotated uniform scale pass.
+   `repro_rotated_axis_scale.py` exercises the real transform session. The
+   simulated-key UI reproduction `repro_rotated_axis_scale_ui.py` confirms
+   R/Z/45/Enter then S/X/2/Enter differs from the preview on a 128x64x64 brush
+   by up to 78.596 game units. The preview uses an arbitrary composed world
+   matrix, while assignment to object transforms cannot retain the resulting
+   shear. A future fix must make preview and committed geometry agree, rather
+   than merely changing the displayed numeric value.
+
+2. **Partial Hide resets export smoothing.** A two-brush mesh with smooth faces
+   exports smoothing group 1 before hiding. Hiding one brush changes both the
+   retained and hidden faces to HARD (2147483648), although hiding should not
+   alter their shading. The brush read/write records carry material, UV and
+   painted state but omit smooth-face/sharp-edge state. Tested without native
+   modifiers in `repro_hide_export_smoothing.py`. The supported exporter consumes
+   these values through `brushshading.groups`.
+
+3. **Export Selected loses excluded local cutters.** With a map collection set,
+   put the selected solid's local cutter in an excluded child collection. Full
+   map visibility preparation includes it and gives volume 384; the actual
+   `export_selected()` path passes volume 400 to its writer instead. That path
+   calls cutter preparation outside the full-map visibility wrapper. The writer
+   was intercepted to inspect extracted map data, not replaced for extraction.
+   `repro_blockout_export_integrity.py` reproduces this distinction. This is not
+   a general full-map export failure.
+
+Positive controls:
+
+- Hidden blockout solid fragments are included in extraction; live cutter
+  objects are excluded as solids. Full-map visibility preparation includes the
+  excluded local cutter and restores collection exclusion afterward. Apply
+  Cutters retains volume 384 and removes source/cutter state.
+- `repro_transformed_brush_roundtrip.py` passes world-space geometry, convexity,
+  material, UV and painted-face checks for identity, reflection, nonuniform
+  scale, and a nonuniformly scaled/rotated parent. Tolerances account for the
+  existing 0.01-game-unit source quantization. It does not claim smoothing
+  preservation (which has a separate confirmed failure above).
+
+The existing shape stress test was run with `nocompile`, without starting the
+game or compiling a map. It exercised 15,360 deterministic plus 3,552 random
+ready shapes and read back 144 convex objects. Its overall result is **failed**:
+18 POLYGON object fixtures omit the required polygon point list. Those fixtures
+also lack points in the carving section. This is a test-coverage defect, not
+evidence that properly drawn polygons fail. No other failure category was
+reported. Do not describe this run as a clean full-suite pass or complete polygon
+coverage; valid polygon fixtures still need to replace those cases.
