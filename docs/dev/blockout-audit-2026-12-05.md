@@ -141,3 +141,58 @@ open lifecycle issue requiring careful modal shutdown. The audit does not yet
 cover every combination of native modifiers, file reloads, large maps, linked
 data, arbitrary geometry or multiple windows. These limitations are not additional
 confirmed defects.
+
+## Audit-only round: selection validity, previews and recovery
+
+Both reviewers continued without production changes. New confirmed behavior:
+
+- **Hidden geometry remains editable through cached selections/previews.** Select
+  A's top face, hide A through Blender's native object visibility, then G/Z/16/
+  Enter: its top changes from 64 to 80 while hidden. Starting G before hiding and
+  confirming afterward also changes the hidden mesh. This is a functional
+  consequence of missing state validation, beyond the previously reported stale
+  outlines. UI reproduction: `repro_blockout_selection_state_ui.py`, scenarios
+  `hidden-before` and `hidden-during`.
+
+- **Confirming a preview overwrites unrelated intervening source edits.** Start
+  a top-face move G/Z/16, then change only the unselected bottom vertices from
+  0 to -8 through Blender's data API. Enter restores the bottom to 0 while
+  applying the captured move. The actual workspace selection/confirmation path
+  was used, with no injected exception. The intervening edit is an API change,
+  not a claim that ordinary native Edit Mode remains active alongside our tool.
+  `repro_native_edit_during_preview_ui.py` confirms the numeric loss. Captured
+  source plans lack a revision check for uncut geometry.
+
+- **Closing the active viewport strands workspace state.** With Draw active,
+  split the viewport and close the original area. The original area is verified
+  absent from the screen, but workspace state and history hooks remain. Starting
+  Shape Workspace in the surviving viewport returns the warning to leave the
+  current tool first. Child drawing handlers were removed. UI reproduction:
+  `repro_blockout_editor_transition_ui.py`, `close-area` scenario.
+
+- **A failed first recut commit leaks a source mesh (fault injection only).**
+  Inject a `write_brushes()` failure after `_commit()` allocates a new `.uncut`
+  source. `blockedit.write()` restores visible geometry and clears its source
+  property but leaves the new source mesh with zero users. Confirmed impact is
+  an orphan datablock; no ordinary UI trigger for the injected exception has
+  been established. Reproduction: `repro_first_recut_failure.py`.
+
+Positive checks and rejected candidates:
+
+- Clearing/toggling an axis invalidates or recomputes the typed move preview;
+  cancellation leaves the original geometry intact (`axis-toggle`).
+- Cancelling after a native mesh change preserves that change
+  (`cancel-native-change`). This contrasts with the confirmation failure above.
+- Switching the viewport to Text Editor and entering native Blender Edit Mode
+  both shut down parent/child tools, remove history hooks, restore gizmos, and
+  preserve the requested native mode. Only area closure failed in this set.
+- Injected failure on the second target of a grouped cutter extrusion restores
+  the first cutter and affected solid's world-space faces, materials and corner
+  UVs, source association and mesh count. Duplicated source/result meshes are
+  independent. `repro_group_rollback_integrity.py` passes. An initial raw
+  fingerprint mismatch reflected ordering/representation, not semantic loss,
+  and is not reported as a defect.
+
+The tests are synthetic isolated Blender checks. Positive recovery evidence
+does not establish atomicity for every possible native exception; the injected
+source-mesh leak should be kept distinct from normally reachable state bugs.
