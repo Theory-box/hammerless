@@ -124,6 +124,37 @@ try:
     assert blockapply.apply_selected(bpy.context,1,objects=[a])==(1,0)
     assert child.parent==c and child.matrix_world==matrix
     close(a,184)
+    # A widened direct result may reach cutters that its source never did.
+    clear()
+    a=cube('Expanded',(0,0,0),(10,2,10));c=cube('Original cut',(0,0,0),(2,4,4),True)
+    blockcut.set_owner(c,a);blockcut.sync(bpy.context)
+    for v in a.data.vertices:
+        if v.co.x>4:v.co.x+=10
+    a.data.update();assert blockcut.protected(a)
+    late=cube('Newly reached',(12,0,0),(2,4,4),True);blockcut.set_owner(late,a)
+    before=blockcut.fingerprint(a)
+    assert blockapply.apply_selected(bpy.context,1,objects=[a])==(1,2)
+    blockcut.sync(bpy.context)
+    assert blockcut.fingerprint(a)==before and blockcut.source(a) is None
+
+    # The same expanded bounds protect an unselected receiver's shared cutter.
+    clear()
+    a=cube('A',(0,0,0),(10,2,10));b=cube('Expanded receiver',(20,0,0),(10,2,10))
+    c=cube('Shared',(0,0,0),(2,4,4),True)
+    cb=cube('Receiver cut',(20,0,0),(2,4,4),True);blockcut.set_owner(cb,b)
+    blockcut.sync(bpy.context)
+    for v in b.data.vertices:
+        if v.co.x<-4:v.co.x-=20
+    b.data.update();assert blockcut.protected(b)
+    before=blockcut.fingerprint(b)
+    assert blockapply.apply_selected(bpy.context,1,objects=[a])==(1,0)
+    assert c.name in bpy.data.objects and blockcut.fingerprint(b)==before
+
+    # A present but invalid captured identity must not retarget by name.
+    invalid=pick(a);invalid['uid']=None
+    try:blockapply.apply_selected(bpy.context,1,selections=[invalid])
+    except ValueError:pass
+    else:raise AssertionError('Invalid identity redirected by object name')
     print('APPLY SELECTED PASS: stale conflict, real edit protection, partial/shared/local/global/hidden cuts, atomic rollback',flush=True)
 except Exception:traceback.print_exc();sys.stdout.flush();os._exit(1)
 os._exit(0)

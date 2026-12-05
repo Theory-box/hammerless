@@ -110,11 +110,51 @@ def undone():
     assert not ws.active.subtract
 steps += key('Z',ctrl=True)+[lambda:None,undone]+key('Z',ctrl=True,shift=True)+[lambda:None,all_applied]
 steps += key('ESC')
+def protected_setup():
+    setup(True)
+    a=bpy.data.objects['A']
+    for v in a.data.vertices:
+        if v.co.z < -1.9:v.co.z-=1
+    a.data.update();assert blockcut.protected(a)
+    state['protected_fingerprint']=blockcut.fingerprint(a)
+    bpy.ops.ed.undo_push(message='Protected visible edit')
+def recover():
+    assert ws.active.owner() is not None and ws.active.component=='CORNER'
+    assert not ws.active.selections
+    assert ws.available('APPLY_OBJECT_CUTS')
+    win,area,region=view()
+    with bpy.context.temp_override(window=win,area=area,region=region):
+        bpy.ops.hammerless.shape_action(action='APPLY_OBJECT_CUTS')
+def stale_action():
+    # An invalidated popup selection must not become an owner-wide apply.
+    op=ws.active;a=bpy.data.objects['A']
+    op.selections=[dict(hit=(a.name,(0,0,0),(0,0,1)),key=(a.name,'CORNER',(0,0,0)),
+        mouse=(0,0),points=[(0,0,0)],face=0,lines=[],fill=[])]
+    op.remember_selection(bpy.context)
+    op.pending='APPLY_OBJECT_CUTS'
+    co=a.data.vertices[0].co.copy();a.data.vertices[0].co.x+=.25;a.data.update()
+    assert not op.validate_selection(bpy.context)
+    assert op.pending is None and not op.selections
+    a.data.vertices[0].co=co;a.data.update()
+    assert blockcut.fingerprint(a)==state['protected_fingerprint']
+def recovered():
+    a=bpy.data.objects['A']
+    assert blockcut.source(a) is None
+    assert blockcut.fingerprint(a)==state['protected_fingerprint']
+    assert bpy.data.objects.get('Shared') is None
+def recovery_undone():
+    a=bpy.data.objects['A']
+    assert blockcut.source(a) is not None and blockcut.protected(a)
+    assert blockcut.fingerprint(a)==state['protected_fingerprint']
+    assert bpy.data.objects.get('Shared') is not None
+steps += [protected_setup]+key('TAB')+[stale_action]+key('RIGHTMOUSE')+[lambda:None]+key('ESC')+[recover,lambda:None,recovered]
+steps += key('Z',ctrl=True)+[lambda:None,recovery_undone]+key('Z',ctrl=True,shift=True)+[lambda:None,recovered]
+steps += key('TAB')+key('ESC')
 def finish():
     assert ws.active is None and drawbrush._draw['op'] is None
     assert ws.overlay_error is None,ws.overlay_error
     assert ws.menu_draws>=2
-    print('PLANE/APPLY UI PASS',flush=True);os._exit(0)
+    print('PLANE/APPLY UI PASS: protected whole-object recovery from vertex mode and undo/redo included',flush=True);os._exit(0)
 steps += [finish]
 def tick():
     try:steps[state['step']]();state['step']+=1

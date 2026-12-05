@@ -31,8 +31,7 @@ def apply_selected(context, upm, *, objects=None, selections=None, accept=lambda
         groups = {obj: None for obj in objects}
     else:
         for item in selections or ():
-            uid = item.get('uid')
-            obj = blocksession.resolve_object(uid) if uid else bpy.data.objects.get(item['hit'][0])
+            obj = blocksession.resolve_object(item['uid']) if 'uid' in item else bpy.data.objects.get(item['hit'][0])
             if not blocksession.target_valid(obj, context) or not accept(obj) or blockgrid.is_cutter(obj):
                 raise ValueError('Selection changed; select visible additive brushes again')
             if blockcut.protected(obj):
@@ -60,8 +59,14 @@ def apply_selected(context, upm, *, objects=None, selections=None, accept=lambda
         bounds = [_bounds(raw, upm) for _s, _c, raw in parts]
         chosen = set(range(len(parts))) if indices is None else indices
         remaining_bounds[obj] = [bounds[i] for i in range(len(parts)) if i not in chosen]
+        chosen_bounds = [bounds[i] for i in chosen]
+        if indices is None:
+            # Direct edits can enlarge the visible mesh beyond its source.
+            # Whole-object Apply preserves that visible result, including the
+            # decision to remove its unshared cutters before the next recut.
+            chosen_bounds.append(blockcut.box(obj))
         mine = [(c, b, sets) for c, b, sets in every if blockcut.owns(c, obj)
-                and any(blockcut._reach(bounds[i], b) for i in chosen)]
+                and any(blockcut._reach(bounds, b) for bounds in chosen_bounds)]
         if not mine and (indices is not None or blockcut.source(obj) is None):
             continue
         candidates.update(c for c, _b, _sets in mine)
@@ -89,7 +94,8 @@ def apply_selected(context, upm, *, objects=None, selections=None, accept=lambda
             if obj.type != 'MESH' or blockgrid.is_cutter(obj) or not (
                     blockgrid.is_blockout(obj) or blockcut.source(obj) is not None): continue
             if not blockcut.owns(cutter, obj): continue
-            checks = remaining_bounds[obj] if obj in plans else [blockcut.box(obj, blockcut.source(obj))]
+            checks = remaining_bounds[obj] if obj in plans else [
+                blockcut.box(obj, blockcut.source(obj)), blockcut.box(obj)]
             if any(blockcut._reach(b, bounds) for b in checks):
                 shared = True
                 break

@@ -36,6 +36,7 @@ _busy = False
 last_error = ''
 _dirty = set()
 _meshes = {}
+_protected_mismatches = {}   # Diagnostic signatures only; never retain RNA IDs.
 
 
 def owns(cutter, obj):
@@ -79,9 +80,70 @@ def fingerprint(obj):
     return h.hexdigest()
 
 
+def _diagnostic_identity(value):
+    if value is None:
+        return None
+    uid = getattr(value, 'session_uid', None)
+    return ('UID', uid) if uid is not None else ('PTR', value.as_pointer())
+
+
+def _clear_protected_diagnostic(obj):
+    try:
+        _protected_mismatches.pop(_diagnostic_identity(obj), None)
+    except Exception:
+        pass
+
+
+def _record_protected_mismatch(obj, src, expected, current):
+    """First observation of each changed result; logging cannot affect guards.
+
+    Operator names are context, not proof of the writer. Capture ordinary values
+    at this safe caller boundary; blocktrace itself never follows Blender RNA.
+    """
+    try:
+        identity = _diagnostic_identity(obj)
+        mesh_uid, source_uid = _diagnostic_identity(obj.data), _diagnostic_identity(src)
+        signature = (mesh_uid, source_uid, expected, current)
+        if _protected_mismatches.get(identity) == signature:
+            return
+        _protected_mismatches[identity] = signature
+        if len(_protected_mismatches) > 256:
+            _protected_mismatches.pop(next(iter(_protected_mismatches)))
+        fields = dict(object=obj.name, object_uid=identity, mesh=obj.data.name,
+                      mesh_uid=mesh_uid, source=src.name, source_uid=source_uid,
+                      expected=expected, current=current, inputs=obj.get(INPUTS))
+        # Missing/retired UI state must not prevent the geometry record itself.
+        try:
+            import sys
+            workspace = getattr(sys.modules.get(__package__ + '.blockworkspace'), 'active', None)
+            drawing = getattr(sys.modules.get(__package__ + '.drawbrush'), '_draw', {}).get('op')
+            fields['workspace'] = ({key: getattr(workspace, key, None) for key in
+                                   ('owner_name', 'component', 'subtract', 'child')}
+                                   if workspace is not None else None)
+            fields['drawing'] = ({key: getattr(drawing, key, None) for key in
+                                 ('tool', 'sub', 'stage', 'workspace_edit', 'workspace_draw')}
+                                 if drawing is not None else None)
+        except Exception:
+            pass
+        try:
+            fields['context_mode'] = bpy.context.mode
+            op = getattr(bpy.context, 'active_operator', None)
+            fields['active_operator'] = (getattr(op, 'bl_idname', None) or op.bl_rna.identifier) if op is not None else None
+            ops = bpy.context.window_manager.operators
+            op = ops[-1] if len(ops) else None
+            fields['last_operator'] = (getattr(op, 'bl_idname', None) or op.bl_rna.identifier) if op is not None else None
+        except Exception:
+            pass
+        blocktrace.record('cut.result_mismatch', **fields)
+    except Exception:
+        pass
+
+
 def protected(obj):
     """Never overwrite direct edits to the generated result with the saved source."""
-    if source(obj) is None:
+    src = source(obj)
+    if src is None:
+        _clear_protected_diagnostic(obj)
         return False
     if obj.mode == 'EDIT':
         return True
@@ -90,6 +152,7 @@ def protected(obj):
         # Undo/restored geometry can leave a stale warning behind. The stamp
         # certifies this exact mesh, including its UVs and face appearance.
         if CONFLICT in obj: del obj[CONFLICT]
+        _clear_protected_diagnostic(obj)
         return False
     if not obj.get(CONFLICT):
         # Old files have no stamp; a material rename can also change it. Adopt only
@@ -105,12 +168,14 @@ def protected(obj):
             write_brushes(temp, _cut(parts, sets), recs, upm)
             if fingerprint(temp) == current:
                 obj[STAMP] = current
+                _clear_protected_diagnostic(obj)
                 return False
         finally:
             bpy.data.objects.remove(temp)
             if me.users == 0: bpy.data.meshes.remove(me)
     if obj.get(CONFLICT) or obj.get(STAMP) != current:
         obj[CONFLICT] = 'Result edited: Apply Cutters to keep these edits before changing cuts'
+        _record_protected_mismatch(obj, src, obj.get(STAMP), current)
         return True
     return False
 
@@ -297,7 +362,7 @@ def _cut(parts, sets) -> list:
                 if csg.intersect(piece.sides, cutter) is None:
                     left.append(piece)
                 else:
-                    result = [q for q in csg.subtract(piece.sides, cutter) if q is not None]
+                    result = csg.subtract_stable(piece.sides, cutter)
                     # Native CSG can emit spurious unbounded slivers for jagged
                     # cutters. Retain the existing bounds filter; rejecting the
                     # entire operation also rejects valid, volume-tested cuts.
@@ -324,7 +389,7 @@ def _plan(obj, upm, every):
     data = src if src is not None else obj.data
     source_stamp = fingerprint(SimpleNamespace(data=data, material_slots=[
         SimpleNamespace(material=material, link='DATA') for material in data.materials]))
-    inputs = hashlib.sha256(repr((upm, tuple(v for row in obj.matrix_world for v in row),
+    inputs = hashlib.sha256(repr(('stable-csg-1', upm, tuple(v for row in obj.matrix_world for v in row),
                                  source_stamp, obj.active_material.name_full if obj.active_material else None,
                                  mine)).encode()).hexdigest()
     if src is not None and obj.get(INPUTS) == inputs:

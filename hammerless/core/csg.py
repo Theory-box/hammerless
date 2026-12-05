@@ -8,6 +8,7 @@ faces their materials. A plane is ((nx, ny, nz), d), inside where n.p <= d.
 from __future__ import annotations
 
 import ctypes
+import math
 from dataclasses import dataclass, field
 
 SUBTRACT, INTERSECT, CLIP = 0, 1, 2
@@ -97,6 +98,114 @@ def subtract(target, cutter) -> list[Piece]:
     """The target's convex pieces outside the cutter (the target itself, tidied, when they don't overlap; [] when
     the cutter swallows it). New faces carry the cutter's tags."""
     return [p for p in _run(SUBTRACT, target, cutter) if p is not None]
+
+
+def _bounds(piece):
+    points = [point for face in piece.faces for point in face]
+    return tuple(min(p[k] for p in points) for k in range(3)), tuple(max(p[k] for p in points) for k in range(3))
+
+
+def _thin_score(pieces, minimum):
+    thin = [p for p in pieces if min(b-a for a, b in zip(*_bounds(p))) < minimum]
+    return len(thin), sum(p.volume() for p in thin), len(pieces)
+
+
+def _stable_valid(pieces, whole, cutter, expected, budget):
+    """Certify a different partition within the native kernel's numeric tolerance.
+
+    Containment, disjoint interiors and volume conservation together check the
+    solid, rather than merely accepting fewer warning-producing pieces. Bound
+    the extra intersection queries; failure keeps the original decomposition.
+    """
+    if not pieces or len(pieces) > 32:
+        return False
+    tolerance = 0.05 + 1e-7 * abs(expected)
+    volumes = [p.volume() for p in pieces]
+    if not all(math.isfinite(v) and v > 0 for v in volumes):
+        return False
+    if abs(sum(volumes)-expected) > tolerance:
+        return False
+    for piece in pieces:
+        if any(not math.isfinite(value) for face in piece.faces for p in face for value in p):
+            return False
+        if any(sum(n[k]*p[k] for k in range(3))-d > 0.02
+               for face in piece.faces for p in face for n, d, _tag in whole.sides):
+            return False
+    boxes = [_bounds(p) for p in pieces]
+    cutter_box = _bounds(cutter)
+
+    def overlap_volume(a, b, ab, bb):
+        # Merely touching boxes cannot have overlapping interiors.
+        if any(min(ab[1][k], bb[1][k])-max(ab[0][k], bb[0][k]) <= 1e-7 for k in range(3)):
+            return 0.0
+        if budget[0] <= 0:
+            return None
+        budget[0] -= 1
+        overlap = intersect(a.sides, b.sides)
+        return overlap.volume() if overlap is not None else 0.0
+
+    extra = 0.0
+    for i, piece in enumerate(pieces):
+        amount = overlap_volume(piece, cutter, boxes[i], cutter_box)
+        if amount is None or not math.isfinite(amount) or amount < 0:
+            return False
+        extra += amount
+        for j in range(i):
+            amount = overlap_volume(piece, pieces[j], boxes[i], boxes[j])
+            if amount is None or not math.isfinite(amount) or amount < 0:
+                return False
+            extra += amount
+        if extra > tolerance:
+            return False
+    return True
+
+
+def subtract_stable(target, cutter, minimum_extent=1.0) -> list[Piece]:
+    """Subtract with a bounded retry for thin *generated partitions*.
+
+    A nearly flush cutter can peel a thin sheet off a thick floor before its
+    side planes cut that sheet into tiny brushes. Trying the three axis-first
+    plane orders can instead leave those regions attached to their supporting
+    volume. Source/cutter planes and their appearance tags are never adjusted.
+
+    The ordinary healthy path is one subtract call. Only a thin result tries
+    up to three alternatives, with at most 128 pairwise certification queries.
+    Genuine thin features stay present, and an unverified alternative is never
+    used. Callers may still need to report an irreducible thin brush.
+    """
+    original = subtract(target, cutter)
+    score = _thin_score(original, minimum_extent)
+    if not score[0]:
+        return original
+    # Normalize once in the original plane order. Reordering raw near-duplicate
+    # planes could otherwise change which distance or appearance tag survives.
+    whole, cut = intersect(target, target), intersect(cutter, cutter)
+    if whole is None or cut is None:
+        return original
+    overlap = intersect(whole.sides, cut.sides)
+    expected = whole.volume()-(overlap.volume() if overlap is not None else 0.0)
+    tolerance = 0.05 + 1e-7 * abs(expected)
+    if abs(sum(p.volume() for p in original)-expected) > tolerance:
+        return original
+    best = original
+    budget = [128]
+    seen = []
+    for axis in range(3):
+        order = sorted(cut.sides, key=lambda side: -abs(side[0][axis]))
+        if order == cut.sides or order in seen:
+            continue
+        seen.append(order)
+        candidate = subtract(whole.sides, order)
+        candidate_score = _thin_score(candidate, minimum_extent)
+        # Do not trade a small number of tiny slivers for more material in bad
+        # brushes. Geometry is retained even when no candidate can improve it.
+        if (candidate_score[0] >= score[0] or candidate_score[1] > score[1]+tolerance
+                or not _stable_valid(candidate, whole, cut, expected, budget)):
+            continue
+        best, score = candidate, candidate_score
+        if not score[0]:
+            break
+    return best
 
 
 def intersect(a, b) -> Piece | None:

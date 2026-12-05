@@ -48,6 +48,26 @@ def surface_shader():
 EDIT_ACTIONS={'EXTRUDE':{'SIDE'},'INSET':{'SIDE'},'BEVEL':{'EDGE'},'HOLLOW':{'BRUSH'},
               'DUPLICATE':{'BRUSH'},'DELETE':{'BRUSH'},'HIDE':{'BRUSH'},'ISOLATE':{'BRUSH'}}
 
+def whole_cut_targets(context):
+    """Explicit whole-object apply in Edit scope, including protected results.
+
+    Component indices are intentionally irrelevant here. Never use a stale
+    selection name as a fallback for a captured object identity.
+    """
+    if active is None or not active.owner() or active.subtract:return []
+    selected=getattr(active,'selections',())
+    objects=[]
+    for item in selected:
+        obj=blocksession.resolve_object(item['uid']) if 'uid' in item else bpy.data.objects.get(item['hit'][0])
+        if obj is None or not active.accepts(obj) or not blocksession.target_valid(obj,context):return []
+        if blockgrid.is_cutter(obj):return []
+        if obj not in objects:objects.append(obj)
+    if not selected:
+        obj=active.owner()
+        if active.accepts(obj) and blocksession.target_valid(obj,context) and not blockgrid.is_cutter(obj):
+            objects=[obj]
+    return objects
+
 def available(action):
     if active is None: return False
     if action in ('WALK','FLY'):return active.owner() is None
@@ -55,6 +75,7 @@ def available(action):
         return not active.owner() and sum(active.accepts(o) for o in bpy.context.selected_objects)>=2
     if action=='SEPARATE':
         return bool(active.owner() and active.component=='BRUSH' and active.selections)
+    if action=='APPLY_OBJECT_CUTS':return bool(whole_cut_targets(bpy.context))
     if action=='APPLY_CUTS':
         if active.subtract:return False
         if active.owner():return active.component=='BRUSH' and bool(active.selections) and not blockgrid.is_cutter(active.owner())
@@ -243,6 +264,8 @@ class HL_MT_shape_context(bpy.types.Menu):
         actions += [('Vertex - 1','COMPONENT:CORNER'),('Edge - 2','COMPONENT:EDGE'),('Face - 3','COMPONENT:SIDE'),('Brush - 4','COMPONENT:BRUSH'),('Convert to Subtract','CONVERT_SUBTRACT')]
         actions += [('Hide - H','HIDE'),('Reveal - Alt+H','REVEAL'),('Isolate - Shift+H','ISOLATE')]
         actions += [('Apply Cuts to Selected Brushes' if active and active.owner() else 'Apply Cuts to Selected Objects','APPLY_CUTS')]
+        if active and active.owner():
+            actions += [('Apply Cuts to Whole Edited Object(s)','APPLY_OBJECT_CUTS')]
         actions += [('Delete Whole Brush - X' if active and active.owner() else 'Delete Selected - X', 'DELETE'), ('Leave Workspace', 'LEAVE')]
         for title, action in actions:
             if not available(action): continue
@@ -532,11 +555,15 @@ class HL_OT_shape_workspace(bpy.types.Operator):
         for uid,stamp in getattr(self,'selection_sources',{}).items():
             obj=blocksession.resolve_object(uid)
             if not selection_snapshot_matches(obj,stamp,context) or not self.accepts(obj):
+                # A popup action belongs to that selection. In particular,
+                # whole-object Apply must not fall back to the active owner
+                # after its intended component targets become invalid.
+                self.pending=None
                 self.clear_selection();return False
         for item in self.selections:
             if item.get('uid'):
                 obj=blocksession.resolve_object(item['uid'])
-                if obj is None:self.clear_selection();return False
+                if obj is None:self.pending=None;self.clear_selection();return False
                 item['hit']=(obj.name,*item['hit'][1:])
                 item['key']=(obj.name,*item['key'][1:])
         self.choose_primary()
@@ -611,7 +638,11 @@ class HL_OT_shape_workspace(bpy.types.Operator):
         blocksession.bind_owner(self,None)
         self.subtract = False; self.component = 'CORNER'
         self.finished=False
-        self.entry_layer=context.view_layer;self.entry_workspace=context.workspace
+        # ViewLayer RNA is embedded in Scene and can become dangling after
+        # native undo. Keep identity/name and resolve the current layer at exit.
+        self.entry_scene_uid=blocksession.identity(context.scene)
+        self.entry_layer_name=context.view_layer.name
+        self.entry_workspace=context.workspace
         self.window_manager=context.window_manager
         self.history_dirty=False
         for handlers in (bpy.app.handlers.undo_post,bpy.app.handlers.redo_post):
@@ -657,10 +688,12 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             try:bpy.types.SpaceView3D.draw_handler_remove(handle, 'WINDOW')
             except (ReferenceError,ValueError,RuntimeError):pass
         try:
-            for obj in self.entry_layer.objects:
+            scene=next((s for s in bpy.data.scenes if blocksession.identity(s)==self.entry_scene_uid),None)
+            layer=scene.view_layers.get(self.entry_layer_name) if scene is not None else None
+            for obj in layer.objects if layer is not None else ():
                 if obj is None:continue
                 if blockgrid.is_cutter(obj):
-                    obj.hide_set(True if obj.get('hl_hidden_brush') is not None else self.visibility_before.get(blocksession.identity(obj),True),view_layer=self.entry_layer)
+                    obj.hide_set(True if obj.get('hl_hidden_brush') is not None else self.visibility_before.get(blocksession.identity(obj),True),view_layer=layer)
         except (ReferenceError,RuntimeError):pass
         try:self.area.header_text_set(None);self.area.tag_redraw()
         except ReferenceError:pass
@@ -959,11 +992,12 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             self.visibility(context);self.rebuild_dim(context);self.selection_visuals(context);self.status()
             bpy.ops.ed.undo_push(message='Join Blockout Objects' if action=='JOIN' else 'Separate Blockout Brushes')
             return {'RUNNING_MODAL'}
-        if action=='APPLY_CUTS':
+        if action in ('APPLY_CUTS','APPLY_OBJECT_CUTS'):
             if not available(action):return {'RUNNING_MODAL'}
             from . import blockapply
             try:
-                kwargs = ({'selections':self.selections} if self.owner() else
+                kwargs = ({'objects':whole_cut_targets(context)} if action=='APPLY_OBJECT_CUTS' else
+                          {'selections':self.selections} if self.owner() else
                           {'objects':[o for o in context.selected_objects if self.accepts(o)]})
                 count, removed = blockapply.apply_selected(context,context.scene.hammerless.units_per_meter,
                     accept=self.accepts,**kwargs)
