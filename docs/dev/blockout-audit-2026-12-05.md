@@ -66,3 +66,78 @@ recut planning/commit boundaries. It confirmed no additional failure in those
 paths. Further useful coverage includes scene/editor changes during operations,
 history/visibility combinations, and failures partway through multi-object edits.
 No percentage-complete estimate is supported by this targeted coverage.
+
+## Audit-only round: state boundaries and normal multi-cutter operations
+
+The user requested both reviewers continue auditing and defer fixes. No production
+files were changed in this round. All tests used isolated synthetic scenes, one
+Blender process at a time. The UI reproductions use simulated viewport input;
+native rename, hide, transform, scene and view-layer changes are made through
+Blender's data API between input events.
+
+Five additional issue groups were reproduced:
+
+1. **Scoped drawing can retarget a different object after a rename.** While
+   drawing inside A, rename it and give B the name A. `owner_name` and the child's
+   `workspace_scope` resolve by name, so the workspace switches owner and the
+   drawn brush is appended to B. This is separate from the already-fixed transform
+   snapshot rename bug. Reproduction: workspace-state script, `rename` scenario.
+
+2. **Native hide/transform changes leave stale Edit outlines.** After entering
+   Edit scope, hide or move the owner using native data changes. Even after several
+   timer events, `edit_edges` retains the old geometry instead of matching the
+   visible object's current world-space edges. Reproduction: `hide` and
+   `transform` scenarios. This confirms cache invalidation gaps beyond Ctrl+Z.
+
+3. **Scene/view-layer switching during Draw can mutate an out-of-context owner.**
+   Begin Draw inside A, then switch to another scene, or a view layer excluding A.
+   Completing a brush changes the old/inaccessible A from 8 to 16 vertices before
+   `append_shape()` errors trying to select an object outside the active view
+   layer. No completed-operation undo push is reached. Reproduction: `scene` and
+   `layer` scenarios. Context membership must be validated before mutation.
+
+4. **Deleting two separate local cutter brushes aborts halfway in a valid scene.**
+   In a solid's Edit/Subtract scope, select whole brushes in two cutter objects
+   and Delete. After removing the first, `owned_dependents()` iterates stale
+   view-layer entries and calls `.get()` on `None`. The second cutter remains;
+   recut and undo recording are skipped. Confirmed by both direct modal dispatch
+   (`repro_multi_cutter_delete.py`) and UI input (`multi-delete` scenario, with
+   both cutters selected successfully). Unlike the earlier deletion failure,
+   this requires no invalid transform or injected exception.
+
+5. **Buried cutters can be visible and editable in scope but unpickable.** A ray
+   intersects a visible accepted cutter directly, yet `blockgrid.cast(...,
+   'CUTTER', ...)` misses it. Scene-ray rejection logs show the solid's cavity
+   surface at effectively the cutter's hit location: the observed gap was below
+   0.000001 Blender units, versus the 0.0001-unit skip step. Advancing past the
+   rejected solid also skips the accepted cutter. The `cutter-pick` UI scenario
+   demonstrates this; extending the cutters above the solid provides a passing
+   picker control in `multi-delete`. This is relevant to inaccessible cutters,
+   but does not establish why a cutter might be visually absent.
+
+   Independent confirmation: `repro_buried_cutter_pick.py` uses a 10-unit solid
+   and a centered 2-unit internal cutter. The scene reports only the solid at
+   z=5, approximately 1, approximately -1, and -5. The filtered pick misses,
+   although the direct cutter ray hits. Hiding only the solid makes the scene
+   ray find the cutter, ruling out its WIRE/display flags as the cause in this
+   reproduction.
+
+State/UI reproductions are in
+`tests/blender/repro_blockout_workspace_state_ui.py`, with the scenario passed
+after `--`. They intentionally fail on the current implementation. The early
+multi-delete UI attempt did not select two buried cutters and was not counted
+as a deletion reproduction; the revised test verifies selection before Delete.
+
+Positive independent coverage:
+`tests/blender/repro_hidden_cutter_lifecycle.py` passes partial cutter hiding,
+owner-group duplication with remapped hidden ownership, moving/revealing the
+clone without changing the original, deleting the original's last visible
+cutter brush while preserving hidden geometry, and revealing it afterward.
+Static review found no additional concrete failure in normal Hide/Isolate paths.
+
+Fix priority: incorrect-target/cross-context writes and partial deletion first,
+then cutter picking and overlay invalidation. Live disable/re-enable remains an
+open lifecycle issue requiring careful modal shutdown. The audit does not yet
+cover every combination of native modifiers, file reloads, large maps, linked
+data, arbitrary geometry or multiple windows. These limitations are not additional
+confirmed defects.
