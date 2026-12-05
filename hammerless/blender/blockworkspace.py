@@ -23,7 +23,7 @@ def capture_overlay(fn):
         try: fn()
         except Exception as ex: overlay_error=repr(ex)
     return guarded
-BINDINGS = {('D', False): 'DRAW', ('D', True): 'DUPLICATE', ('G', False): 'MOVE',
+BINDINGS = {('A', False): 'SELECT_ALL', ('D', False): 'DRAW', ('D', True): 'DUPLICATE', ('G', False): 'MOVE',
             ('R', False): 'ROTATE', ('S', False): 'SCALE', ('ESC', False): 'EXIT',
             ('TAB', False): 'EDIT', ('E', False): 'EXTRUDE', ('B', False): 'BEVEL',
             ('C', False): 'CUT', ('P', False): 'INSET', ('H', False): 'HIDE', ('H', True): 'ISOLATE', ('O', True): 'HOLLOW', ('X', False): 'DELETE'}
@@ -50,6 +50,10 @@ EDIT_ACTIONS={'EXTRUDE':{'SIDE'},'INSET':{'SIDE'},'BEVEL':{'EDGE'},'HOLLOW':{'BR
 
 def available(action):
     if active is None: return False
+    if action=='JOIN':
+        return not active.owner() and sum(active.accepts(o) for o in bpy.context.selected_objects)>=2
+    if action=='SEPARATE':
+        return bool(active.owner() and active.component=='BRUSH' and active.selections)
     if action=='APPLY_CUTS':
         if active.subtract:return False
         if active.owner():return active.component=='BRUSH' and bool(active.selections) and not blockgrid.is_cutter(active.owner())
@@ -71,7 +75,7 @@ def available(action):
 def selection_hint():
     if active is None:return ''
     options=['1 Vertex  2 Edge  3 Face  4 Brush'] if active.owner() else []
-    options+=['Drag empty: Box','Shift+Drag Add','Ctrl+Drag Remove','D Draw']
+    options+=['A All','Alt+A Deselect','Drag empty: Box','Shift+Drag Add','Ctrl+Drag Remove','D Draw']
     candidates=[('MOVE','G Move'),('ROTATE','R Rotate'),('SCALE','S Scale'),
         ('DUPLICATE','Shift+D Duplicate'),('EXTRUDE','E Extrude'),('INSET','P Inset'),('BEVEL','B Bevel'),
         ('HOLLOW','Shift+O Hollow'),('CUT','C Cut'),('HIDE','H Hide'),('ISOLATE','Shift+H Isolate')]
@@ -198,11 +202,12 @@ class HL_MT_shape_context(bpy.types.Menu):
         global menu_draws
         menu_draws += 1
         actions = [('Draw — D', 'DRAW'), ('Toggle Add / Subtract — Ctrl', 'TOGGLE'),
+                   ('Select All — A', 'SELECT_ALL'), ('Deselect All — Alt+A', 'DESELECT_ALL'),
                    ('Leave Edit Mode' if active and active.owner() else 'Edit Selected — Tab', 'EDIT'),
                    ('Move — G', 'MOVE'), ('Duplicate — Shift+D', 'DUPLICATE')]
         if active and active.owner():
-            actions += [('Extrude — E', 'EXTRUDE'), ('Inset — P', 'INSET'), ('Bevel — B', 'BEVEL'), ('Cut — C', 'CUT'), ('Hollow - Shift+O', 'HOLLOW')]
-        else: actions += [('Rotate — R', 'ROTATE'), ('Scale — S', 'SCALE')]
+            actions += [('Extrude — E', 'EXTRUDE'), ('Inset — P', 'INSET'), ('Bevel — B', 'BEVEL'), ('Cut — C', 'CUT'), ('Hollow - Shift+O', 'HOLLOW'), ('Separate Selected Brushes','SEPARATE')]
+        else: actions += [('Rotate — R', 'ROTATE'), ('Scale — S', 'SCALE'), ('Join Selected Objects','JOIN')]
         actions += [('Vertex - 1','COMPONENT:CORNER'),('Edge - 2','COMPONENT:EDGE'),('Face - 3','COMPONENT:SIDE'),('Brush - 4','COMPONENT:BRUSH'),('Convert to Subtract','CONVERT_SUBTRACT')]
         actions += [('Hide - H','HIDE'),('Reveal - Alt+H','REVEAL'),('Isolate - Shift+H','ISOLATE')]
         actions += [('Apply Cuts to Selected Brushes' if active and active.owner() else 'Apply Cuts to Selected Objects','APPLY_CUTS')]
@@ -448,6 +453,36 @@ class HL_OT_shape_workspace(bpy.types.Operator):
         self.selected_component=chosen['points'] if chosen else None
         self.selected_face=chosen['face'] if chosen else -1
         self.selected_mouse=chosen['mouse'] if chosen else None
+
+    def switch_component(self, context, component):
+        if component==self.component or not self.owner():return
+        from . import blockselection_mode
+        self.validate_selection(context)
+        self.selections=blockselection_mode.convert(context,self.selections,self.component,component,self.accepts)
+        self.component=component
+        self.remember_selection(context);self.choose_primary()
+        self.hover_lines=[];self.hover_fill=[];self.hover_points=[]
+        self.rebuild_dim(context);self.selection_visuals(context);self.status()
+
+    def select_all(self, context, event, deselect=False):
+        """Select the current scope, independent of view direction or zoom."""
+        if self.owner():
+            self.selections=[] if deselect else blockselect.collect_all(context,self.accepts,self.component)
+            for item in self.selections:item['mouse']=(event.mouse_x,event.mouse_y)
+            self.remember_selection(context);self.choose_primary()
+        else:
+            selected=[] if deselect else blockselect.collect_all(context,self.accepts,None)
+            wanted=set(selected)
+            # Remove native selections outside the current add/subtract scope
+            # too, so deselect really leaves nothing selected in Object mode.
+            for obj in list(context.selected_objects):
+                if obj not in wanted:obj.select_set(False)
+            for obj in selected:obj.select_set(True)
+            if context.view_layer.objects.active not in wanted:
+                context.view_layer.objects.active=selected[-1] if selected else None
+            self.clear_selection()
+        self.drag_start=None;self.hover_lines=[];self.hover_fill=[];self.hover_points=[]
+        self.selection_visuals(context);self.status()
 
     def remember_selection(self, context):
         self.selection_sources={}
@@ -811,6 +846,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
         action = None if deferred else self.pending
         if not deferred:self.pending=None
         if event.type=='H' and event.alt and not event.ctrl and not event.shift and not event.oskey and event.value=='PRESS': action='REVEAL'
+        if event.type=='A' and event.alt and not event.ctrl and not event.shift and not event.oskey and event.value=='PRESS': action='DESELECT_ALL'
         drag = False
         if event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
             self.drag_start = None
@@ -833,13 +869,12 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             if event.type == 'RIGHTMOUSE':
                 bpy.ops.wm.call_menu(name='HL_MT_shape_context'); return {'RUNNING_MODAL'}
             if event.type in ('ONE','TWO','THREE','FOUR') and self.owner():
-                self.component = ('CORNER','EDGE','SIDE','BRUSH')[('ONE','TWO','THREE','FOUR').index(event.type)]
-                self.selected_hit = None; self.selected_lines = []; self.hover_lines = []
-                self.hover_fill=[];self.clear_selection()
-                self.status(); return {'RUNNING_MODAL'}
+                self.switch_component(context,('CORNER','EDGE','SIDE','BRUSH')[('ONE','TWO','THREE','FOUR').index(event.type)])
+                return {'RUNNING_MODAL'}
         if action and action.startswith('COMPONENT:') and self.owner():
-            self.component=action.split(':',1)[1];self.clear_selection();self.hover_lines=[];self.hover_fill=[];self.hover_points=[]
-            self.status();return {'RUNNING_MODAL'}
+            self.switch_component(context,action.split(':',1)[1]);return {'RUNNING_MODAL'}
+        if action in ('SELECT_ALL','DESELECT_ALL'):
+            self.select_all(context,event,deselect=action=='DESELECT_ALL');return {'RUNNING_MODAL'}
         if action=='CONVERT_SUBTRACT':
             if not available(action):return {'RUNNING_MODAL'}
             from . import blockconvert
@@ -851,6 +886,22 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             self.visibility(context);self.rebuild_dim(context);self.status()
             bpy.ops.ed.undo_push(message='Convert Brush to Cutter')
             self.report({'INFO'},'Converted to a local cutter; tap Ctrl to view it')
+            return {'RUNNING_MODAL'}
+        if action in ('JOIN','SEPARATE'):
+            if not available(action):return {'RUNNING_MODAL'}
+            from . import blockstructure
+            upm=context.scene.hammerless.units_per_meter
+            try:
+                if action=='JOIN':
+                    objects=[o for o in context.selected_objects if self.accepts(o)]
+                    blockstructure.join_objects(context,objects,context.view_layer.objects.active,upm)
+                else:
+                    blockstructure.separate_brushes(context,self.selections,self.accepts,upm)
+            except (ValueError,RuntimeError) as ex:
+                self.report({'WARNING'},str(ex));return {'RUNNING_MODAL'}
+            self.clear_selection();self.hover_lines=[];self.hover_fill=[];self.hover_points=[]
+            self.visibility(context);self.rebuild_dim(context);self.selection_visuals(context);self.status()
+            bpy.ops.ed.undo_push(message='Join Blockout Objects' if action=='JOIN' else 'Separate Blockout Brushes')
             return {'RUNNING_MODAL'}
         if action=='APPLY_CUTS':
             if not available(action):return {'RUNNING_MODAL'}

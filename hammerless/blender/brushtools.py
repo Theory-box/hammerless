@@ -116,8 +116,11 @@ def write_brushes(obj, pieces, records, scale: float, mesh=None) -> None:
     inv = obj.matrix_world.inverted()
     slot_of = {}
     for i, mat in enumerate([s.material for s in obj.material_slots] if mesh is None else list(mesh.materials)):
-        if mat is not None and mat not in slot_of:
+        if mat not in slot_of:
             slot_of[mat] = i
+    # Unassigned faces need their own empty slot when mixed with textured ones;
+    # falling back to zero would silently paint them with the first material.
+    has_materials = any(mat is not None for mat in slot_of) or any(r.material is not None for r in records.values())
     bm = bmesh.new()
     uv = bm.loops.layers.uv.new("UVMap") if records and any(r.uv for r in records.values()) else None
     painted = bm.faces.layers.int.new(PAINTED) if any(r.painted for r in records.values()) else None
@@ -146,7 +149,7 @@ def write_brushes(obj, pieces, records, scale: float, mesh=None) -> None:
             face_tags[f]=tag
             f.smooth=bool(rec and rec.smooth)
             mat = rec.material if rec is not None else None
-            if mat is not None and mat not in slot_of:
+            if mat not in slot_of and (mat is not None or has_materials):
                 me.materials.append(mat)
                 slot_of[mat] = len(me.materials) - 1
             f.material_index = slot_of.get(mat, 0)

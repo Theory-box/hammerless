@@ -63,13 +63,29 @@ def collect(context, accept, component, a, b, project=None):
     rect = rectangle(a, b)
     if project is None:
         project = lambda p: view3d_utils.location_3d_to_region_2d(context.region, context.region_data, Vector(p))
-    upm = context.scene.hammerless.units_per_meter
     mouse = (b[0] + context.region.x, b[1] + context.region.y)
+    return _collect(context, accept, component, rect, project, mouse)
+
+
+def collect_all(context, accept, component):
+    """Select every eligible object/source component, including offscreen ones.
+
+    No viewport or projection is needed. The caller can replace the neutral
+    mouse position with its current event coordinates before launching tools.
+    """
+    return _collect(context, accept, component, None, None, (0, 0))
+
+
+def _collect(context, accept, component, rect, project, mouse):
+    upm = context.scene.hammerless.units_per_meter
     found = []
     for obj in context.view_layer.objects:
         if not eligible(context, obj, accept):
             continue
         if component is None:
+            if rect is None:
+                found.append(obj)
+                continue
             matrix = obj.matrix_world
             points = [project(matrix @ v.co) for v in obj.data.vertices]
             if any(polygon_overlap(rect, [points[i] for i in face.vertices]) for face in obj.data.polygons):
@@ -84,20 +100,22 @@ def collect(context, accept, component, a, b, project=None):
             seen = set()
             for face_index, (side, face) in enumerate(zip(piece.sides, piece.faces)):
                 world = [tuple(Vector(p) / upm) for p in face]
-                pixels = [project(p) for p in world]
+                pixels = [project(p) for p in world] if rect is not None else None
                 normal = tuple(side[0])
                 center = tuple(sum((Vector(p) for p in world), Vector()) / len(world))
                 candidates = []
                 if component == 'CORNER':
-                    candidates = [(('point', p), [p], p) for p, xy in zip(world, pixels) if contains(rect, xy)]
+                    candidates = [(('point', p), [p], p) for i, p in enumerate(world)
+                                  if rect is None or contains(rect, pixels[i])]
                 elif component == 'EDGE':
                     candidates = [(('edge', tuple(sorted((p, world[(i+1) % len(world)])))),
                                    [p, world[(i+1) % len(world)]],
                                    tuple((Vector(p)+Vector(world[(i+1) % len(world)]))/2))
-                                  for i, p in enumerate(world) if crosses(rect, pixels[i], pixels[(i+1) % len(pixels)])]
-                elif component == 'SIDE' and contains(rect, project(center)):
+                                  for i, p in enumerate(world)
+                                  if rect is None or crosses(rect, pixels[i], pixels[(i+1) % len(pixels)])]
+                elif component == 'SIDE' and (rect is None or contains(rect, project(center))):
                     candidates = [(('face', face_index), None, center)]
-                elif component == 'BRUSH' and polygon_overlap(rect, pixels):
+                elif component == 'BRUSH' and (rect is None or polygon_overlap(rect, pixels)):
                     candidates = [(('brush', index), None, center)]
                 for token, points, location in candidates:
                     if token in seen:
