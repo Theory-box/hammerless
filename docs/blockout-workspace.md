@@ -1,153 +1,119 @@
-# Experimental shape workspace
+# Shape Workspace
 
-Branch: feature/blockout-shape-edit-modes. Main and releases are unchanged.
-Entry point: Hammerless > Blockout > Shape Workspace (Experimental).
+Entry point: **Hammerless > Blockout > Shape Workspace** in the 3D View sidebar.
+Shape Workspace is the primary Blockout workflow. The existing Brush Tools panel
+remains available. The contextual Blockout panel and bottom-left viewport hints
+show the tools available in the current mode.
 
-## Interaction
+## Selection and editing scope
 
-Selection is the default. G/R/S use Hammerless transforms to move, rotate and scale whole shapes.
-They show a green wire preview and only change geometry when confirmed. X/Y/Z
-constrain the axis; typed values use Source units, degrees, or scale factors.
-Movement uses the grid; rotation snaps to 15 degrees; scale snaps the resulting
-bounds to the grid. Shift disables snapping. Ctrl while moving snaps the group
-center to a surface or nearby face vertex. Enter/click confirms; Esc cancels.
-Unconstrained movement uses the XY plane and rotation uses world Z. Shift+D
-copies the selected shapes and their local cutters. D enters continuous drawing;
-Esc cancels an unfinished gesture, then leaves drawing for selection.
+The workspace starts in Object selection mode. Click to select; Shift-click adds
+or removes selections. Drag empty space to box-select, Shift-drag to add, or
+Ctrl-drag to remove. A selects all eligible items and Alt+A deselects everything.
+Hidden brushes are excluded. Box selection reaches through visible brushes;
+face selection uses face centers.
 
-Tab enters or leaves one editing scope. 1/2/3/4 select vertex/edge/face/whole-brush
-selection types. Click a component, then G/E/B for move/extrude/bevel. Components can also be
-pressed and dragged directly; release confirms. Edit-scope clicks do not change
-Blender object selection, and viewport input is consumed by the workspace. C cuts,
-Shift+O hollows, and Shift+D duplicates a picked brush inside the current object.
-Operations return to selection after confirmation. X deletes a whole brush in
-Edit Mode, not an individual vertex/edge. R/S remain whole-object operations.
+Tab enters Edit scope for the selected objects. Several objects can be edited
+together while retaining their individual ownership. In Edit scope, 1 selects
+vertices, 2 edges, 3 faces and 4 whole brushes. Switching component types carries
+complete selections across the source topology. Tab leaves Edit scope; leaving
+cutter Edit scope returns to Add mode.
 
-D inside Edit Mode appends solid brushes to the current object. Tap Ctrl switches
-between additive brushes and cutters; holding Ctrl retains snapping. A cutter
-created inside Edit Mode is local to that object and follows its transforms.
-A cutter created in Shape Mode is global and cuts newly overlapping objects.
-Scope persists on the cutter. It does not change when Tab changes UI scope.
-Missing local owners leave cutters inactive, never global.
+Dark edges identify Edit scope and remain visible during drawing and operations.
+Vertex selection adds orange points. Selected and hovered faces/objects have
+filled highlights. H hides compatible selections, Shift+H isolates and Alt+H
+reveals them. Right-click in selection opens the context menu.
 
-A cutter can itself be selected in Shape Mode and edited with Tab. Drawing there
-adds geometry to the cutter. There are no nested cutters. Local cutters can also
-be edited through their owner's Subtract scope. Apply Cutters still applies all
-cutters; per-object Apply is not implemented.
+## Drawing and transforms
 
-The viewport has a compact backed scope/tool badge at bottom-left, shortcuts in
-the status bar, component hover highlighting,
-and an overlay that dims other solid blockouts while editing. Surrounding geometry
-remains available for snapping. The surface grid has an addon-level handler but draws only in the active blockout
-viewport. It stays visible between tools within the workspace and disappears on exit. A real right-click popup dispatches workspace
-actions. Keys are centralized; preferences for rebinding are still future work.
+D enters continuous drawing. Use the numbered shape choices shown in the panel
+and viewport hints. During the first edge of a block, A toggles straight drawing.
+The surface grid stays visible throughout the workspace. Alt-click aligns the
+grid to a surface; brackets adjust its size. Shift bypasses grid snapping;
+Ctrl acquires geometry snapping where supported.
 
-## Validation
+Drawing in Edit scope adds brushes to the owner whose surface the gesture
+started on. Drawing in empty space uses the active owner. New shapes and cutters
+follow Hammerless's map collection organization.
 
-Blender 4.4 isolated tests cover selection, D/Esc, popup rendering/action dispatch,
-Tab, selected-face Move, operation completion, brush duplication, undo/redo,
-local/global drawing scope, direct cutter editing, and overlay error checks.
-Geometry checks cover local isolation, global overlap, parent movement, independent
-source copies, brush appending, orphan safety and save/reload ownership.
-Existing blockout export, jagged cutter and interaction regressions are retained.
-Popup mouse-row hit testing and large-map interaction/performance need user testing.
+G/R/S use Hammerless's move, rotate and scale operations. Shift+D duplicates
+selected objects or selected whole brushes with independent geometry. X/Y/Z
+constrain an axis; Shift+X/Y/Z constrain a compatible transform to the other two
+axes. Typed values use Source units, degrees or scale factors. Ctrl snapping also
+applies to component moves and duplication. Typed values take precedence.
 
-## Remaining refinements
+Click/Enter confirms an operation. Right-click or Esc cancels an active operation;
+in continuous drawing, Esc then returns to selection. Esc from selection leaves
+the workspace. Ctrl+S and Save As remain available inside the tools.
 
-Multiple-component selection is not implemented: one picked component/brush is
-used for an edit operation. Component rotation/scaling and shortcut preferences
-are not included. The dim overlay is rebuilt at scope changes and after operations,
-not continuously for external scripted edits. Surface-based selection of source
-geometry still cannot edit a cut-created face directly; switch to its cutter.
+## Edit operations
 
-Existing old/new bounds filtering limits recuts but scans objects to find targets.
-A spatial index remains a profiling-driven optimization, not an established win.
+- G moves selected vertices, edges, faces or brushes. Components can also be
+  pressed and dragged. Selection is retained after compatible operations.
+- E extrudes selected faces with one distance along each face normal. Coplanar
+  faces stay aligned. An explicit axis uses the same world displacement; an
+  invalid inward or tangent extrusion rejects the group.
+- B bevels selected edges. The mouse wheel changes segments without zooming.
+  Small bevels can cap the effective segment count for geometric precision.
+- P insets one convex face, splitting its brush into a separate center and border
+  brushes. Select the border faces and extrude them to create perimeter walls.
+- Shift+O hollows selected whole brushes with one thickness. It is only offered
+  for compatible selections.
+- C starts a line cut in Edit scope without requiring a prior selection. 1 limits
+  the cut to the clicked brush; 2 cuts across the current editing scope. The panel
+  and viewport hints show the chosen scope.
+- X deletes selected whole brushes; it does not delete individual components.
 
-Additional regression checks cover face/vertex/edge dragging, object-selection isolation,
-grid lifetime, custom transform numeric input, preview cancellation, constrained matrices,
-parented cutters, duplication and undo/redo. The badge placement was inspected in a
-Blender screenshot. Large-map performance and all possible shortcut customizations
-have not been exhaustively tested.
+Join in the Object context menu combines selected objects and transfers their
+owned cutters and hidden fragments. Separate in Edit/Brush selection detaches
+selected whole brushes without copying their previous owner's local cutters.
+Global cutters can still affect the separated objects.
 
-## Selection cues, constraints and hiding
+## Live cutters and Apply Cuts
 
-Edit Mode initially selects vertices as the component type. All visible vertices
-have dots; Edge mode draws dark edges. Hovered vertices/edges turn orange. Face
-and object hover use a filled orange highlight. The editing grid is warm orange;
-Shape Mode uses the blue surface grid. A backed shortcut strip sits above the
-bottom-left mode badge.
+Tap Ctrl while idle to toggle Add/Subtract in selection or drawing. Holding Ctrl
+for snapping or another shortcut does not toggle the mode. Object-level Subtract
+shows eligible global and local cutters; Edit scope shows cutters belonging to
+the edited objects. Global cutters affect newly overlapping objects. Local
+cutters follow their owner. Missing local owners never become global scope.
 
-X/Y/Z constrain brush movement, duplication and extrusion, as well as object
-transforms. While a brush axis is active, type a distance and press Enter to
-confirm. Face movement uses the axis displacement's normal component; extrusion
-can produce an oblique prism along a world axis. Cut/drawing lines must stay in
-their construction plane. Bevel and Hollow are thickness operations, not free
-axis transforms. An axis that cannot change the selected face is rejected.
+A cutter can be selected and edited like a shape. There are no nested cutters.
+Convert to Subtract in Edit/Add/Brush selection turns selected source brushes
+into a normal local cutter. Copies have independent source geometry.
 
-H hides, Alt+H reveals, Shift+H isolates. Shift+O activates Hollow. These are the
-new workspace bindings; the legacy standalone tools remain separate. Hiding a
-brush keeps its geometry available for export and preserves local cutter and
-parent ownership. Duplicating/deleting an owner includes its hidden fragments.
-Ctrl shortcuts invalidate the pending Ctrl tap before early-return handlers;
-undo/redo no longer toggles Add/Subtract on Ctrl release.
+The selection context menu offers Apply Cuts for selected objects or selected
+whole source brushes. It also offers **Apply Cuts to Whole Edited Object(s)** for
+recovering directly edited cut results. Shared cutters remain for their other
+receivers. Direct edits to a generated cut result are protected from automatic
+replacement; whole-object Apply explicitly commits the visible result.
 
+Nearly flush cuts are retried with alternative convex splitting orders to avoid
+thin generated partitions while preserving the geometry and material tags.
+Genuinely thin geometry remains intact and is still reported by validation.
 
-### Selection and bevel polish
+## Navigation and cleanup
 
-Shift-click adds/removes objects or components. Selected fills persist while hovering
-elsewhere. G moves the selected components together. A face move affects only its
-brush by default; L during face movement toggles all coplanar faces in the same
-selected source objects. Copies are independent geometry, not linked instances.
+In Object selection mode, top-row 2 starts Blender's native Walk and 3 starts
+Fly. They keep Blender's usual navigation controls and confirmation/cancellation.
+Orange selection and hover highlights pause during navigation. Walk uses an
+approximate eye height derived from the Blockout player reference, without
+persistently changing the user's navigation preference.
 
-Edit actions follow selection type: E on a face, B on an edge, Shift+O and
-Shift+D on a whole brush. Hollow requires a selected brush. Single-component
-operations are hidden for a multiple selection; G, Shift+D and brush hide/isolate support
-multiple selections. Unsupported shortcuts are consumed without invoking Blender.
+Leaving Shape Workspace removes its grid and selection overlays. Live cutter
+updates continue when objects are moved using ordinary Blender tools. Undo/redo
+refreshes cached outlines and cut results. Bounded operation and cut-result logs
+help investigate failures without changing the saved geometry.
 
-During bevel, the wheel changes segments (1–16) and never zooms. One segment is a
-flat chamfer. Small bevels cap the actual segments to preserve the existing CSG
-precision; the badge reports the effective count and a size-limit label.
+## Limits and future work
 
-Surface overlays use clip-space depth bias and retain depth testing. Vertex/edge
-markers appear only during component selection, not while drawing or transforming.
-Leaving the tool hides its grid and all its cues; background cutter updates continue.
+Box selection currently selects through visible brushes; it has no front-only
+toggle. Inset is single-face/convex-brush only. Surface picking edits source
+geometry, so cut-created faces are edited through their cutters. Shortcut
+preferences and a full replacement for Brush Tools remain future work.
 
-C starts a line cut from any Edit selection mode, without a prior selection. Click
-the start and end on the surface to cut through it. Esc leaves an active drawing
-tool before C. This is separate from Add/Subtract Boolean drawing.
+The earlier intermittent Edit-mode arch confirmation report remains unisolated;
+wall-aligned regression checks pass. Large-map performance and every possible
+shortcut customization have not been exhaustively tested.
 
-
-### Group copies and context menus
-
-Shift+D copies all selected objects in Shape Mode and all selected whole brushes
-in Edit mode. X/Y/Z constrains placement; the wheel adds copies between the start
-and end positions for brush duplication. Copies retain independent geometry.
-
-Right-click in drawing shows the allowed numbered shape choices and current tool
-options. Mid-stroke shape switching explicitly cancels the unfinished shape.
-Right-click during an edit offers applicable constraints, confirmation, cancellation
-and segment/copy controls. Escape still cancels. The selection menu offers component
-modes and compatible editing operations.
-
-In Edit / Add / Brush selection, Convert to Subtract moves the selected source
-brushes into a normal local cutter. It is hidden until Subtract mode and follows
-the usual live cutter updates. Converting every brush retains an empty owner so
-local scope is not silently changed into a global cutter.
-
-
-### Edit cues, snapping and grouped operations
-
-All Edit selection modes show the same dark edge outlines. Vertex mode adds orange
-points at 6.5 pixels (30% larger), with larger selected/hover markers. Drawing and
-active operations continue to suppress unrelated component cues.
-
-Ctrl snaps edge/vertex moves and duplicates to exact geometry targets, including
-positions between grid lines. Axis constraints project the snap onto the allowed
-axis. Typed distances take precedence over snapping.
-
-E extrudes selected faces with a shared distance along each face normal. Coplanar
-faces stay aligned. An explicit X/Y/Z uses the same world displacement for every
-face; an inward or tangent result on any selected face rejects the group. New faces
-retain their source material. Shift+O hollows selected brushes with one thickness,
-rejecting the group if any selected brush is too thin. X deletes selected brushes
-while preserving unselected geometry. Bevel remains a single-edge operation.
+See [the roadmap](dev/blockout-roadmap.md) and
+[the UX review](dev/blockout-ux-review-2026-12-03.md) for deferred proposals.

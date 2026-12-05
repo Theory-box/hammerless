@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## 0.20.44 (test release, 2026-12-05)
+
+- **Edit multiple objects together.** Select several shapes and press Tab. Editing, box selection, and scoped cutter visibility follow the group. Drawing onto a selected object's surface assigns the new brush to that object; drawing in empty space uses the active owner.
+- Retain component selection after compatible edits and duplication. Switching vertex/edge/face modes transfers complete selections through source topology. A selects all eligible objects/components; Alt+A deselects. Hidden brushes remain excluded.
+- Rotate and scale subtract brushes, bevel multiple selected edges, and use Shift+X/Y/Z plane constraints alongside single-axis constraints. Leaving cutter Edit scope returns to Add mode.
+- **Join and Separate in the context menu.** Join combines selected objects and transfers owned cutters/hidden fragments. Separate detaches selected whole brushes without copying their former object's local cutters; global cutters still apply. Failed operations roll back together.
+- **Apply Cuts by scope.** Apply to selected objects or selected source brushes. Edit mode also offers Apply Cuts to Whole Edited Object(s), preserving directly edited visible results. Shared cutters remain available to their other receivers.
+- **Walk and Fly inside Shape Workspace.** In Object selection mode, top-row 2 starts Blender's native Walk and 3 starts Fly. Orange selection/hover highlights pause during navigation. Walk uses an approximate player-eye height derived from the Blockout player reference and restores the user's navigation preference.
+- A toggles straight first-edge drawing; Ctrl+S and Save As remain available inside the tools. Newly drawn shapes and cutters follow Hammerless's map collection organization.
+- Fixed native crashes around cutter/extrusion undo, redo, and workspace exit. Unchanged cut results are reused across history restores; geometry transactions flush evaluated references before releasing old meshes. Added bounded crash-surviving operation and cut-result mismatch logs.
+- **Avoid thin generated cut partitions automatically.** Nearly flush cutters and angled floors are retried with alternative convex splitting orders, preserving the geometry and material tags. Saved cached results update automatically. Genuine thin geometry is retained and still reported.
+- Fixed visible whole objects being rejected after native/Outliner Reveal left a tool-hidden marker behind. Protected whole objects can be revealed for recovery; detached hidden fragments retain their ownership and protection. Hide/Isolate no longer overwrites legacy fragment ownership markers.
+
+Known limits: direct edits to generated cut results can still require whole-object Apply Cuts to preserve them. Box selection selects through visible brushes; face boxes use face centers. Inset remains single-face/convex-brush only. Brush Tools remains available alongside Shape Workspace.
+
 ## 0.20.43 (test release, 2026-12-05)
 
 - Drag empty space to box-select objects or Edit components. Shift-drag adds; Ctrl-drag removes; right-click/Esc cancels. Edit selection stays inside the current owner, reaches back-side components of visible brushes, and excludes hidden brushes. Plain component dragging still moves the component. Shared corners retain their separate source brushes when moving a selected cross-section.
