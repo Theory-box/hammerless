@@ -622,13 +622,15 @@ def show_all(context, upm: float, only=None) -> int:
         if obj.type != "MESH" or obj.get(HIDDEN) is None:
             continue
         home = obj.get('hl_hidden_owner') if 'hl_hidden_owner' in obj else (bpy.data.objects.get(obj[HIDDEN]) if obj[HIDDEN] else None)
-        if blockcut.protected(obj) or (home is not None and blockcut.protected(home)):
-            continue  # Keep the hidden/source relationship intact until edits are applied.
         if home is None or home is obj or not (blockgrid.is_blockout(home) or blockgrid.is_cutter(home)) or home.name not in context.view_layer.objects:
+            # Revealing a whole object only changes visibility/metadata. A
+            # protected cut result must remain reachable for Apply Cuts.
             obj.hide_set(False)
             del obj[HIDDEN]
             n += 1
             continue
+        if blockcut.protected(obj) or (home is not None and blockcut.protected(home)):
+            continue  # Rejoining a detached fragment would replace geometry.
         context.view_layer.update()
         blockgrid.touch()
         mine, recs = blockcut.read(home, upm)

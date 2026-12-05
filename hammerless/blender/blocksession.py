@@ -183,13 +183,33 @@ def context_valid(op, context):
             and context.view_layer.name == state['layer'])
 
 
+def whole_object_hide_marker(obj):
+    """Whole-object Hide has no detached fragment to rejoin on Reveal.
+
+    An empty marker is meaningful, not an absent marker. A separate ownership
+    key (even if its owner was deleted) still denotes a protected fragment.
+    """
+    return obj.get('hl_hidden_brush') == '' and 'hl_hidden_owner' not in obj
+
+
+def reconcile_revealed_objects(context):
+    """Honor native/Outliner Reveal without leaving stale tool restrictions.
+
+    Run before applying the workspace's temporary cutter visibility. Never
+    merge geometry or clear the ownership of a detached hidden fragment.
+    """
+    for obj in context.view_layer.objects:
+        if obj.library is None and whole_object_hide_marker(obj) and _visible(obj, context):
+            del obj['hl_hidden_brush']
+
+
 def target_valid(obj, context):
     """Only visible, editable objects in this tool's current layer are targets."""
     try:
         return (obj is not None and obj.type == 'MESH'
                 and context.view_layer.objects.get(obj.name) == obj
                 and _visible(obj, context)
-                and obj.get('hl_hidden_brush') is None
+                and (obj.get('hl_hidden_brush') is None or whole_object_hide_marker(obj))
                 and obj.library is None and obj.data.library is None
                 and obj.mode == 'OBJECT')
     except (AttributeError, ReferenceError, RuntimeError):

@@ -440,6 +440,7 @@ class HL_OT_shape_workspace(bpy.types.Operator):
         return blockgrid.is_cutter(obj) if self.subtract else blockgrid.is_blockout(obj) and not blockgrid.is_cutter(obj)
 
     def visibility(self, context):
+        blocksession.reconcile_revealed_objects(context)
         for obj in context.view_layer.objects:
             if blockgrid.is_cutter(obj):
                 visible = self.accepts(obj) and obj.get('hl_hidden_brush') is None
@@ -1115,7 +1116,10 @@ class HL_OT_shape_workspace(bpy.types.Operator):
                 for obj in context.view_layer.objects:
                     if not self.accepts(obj):continue
                     if (obj in selected) == (action=='HIDE'):
-                        obj[blockedit.HIDDEN]='';obj.hide_set(True)
+                        # A legacy detached fragment may record its owner only
+                        # in this marker. Object Isolate must not erase it.
+                        if obj.get(blockedit.HIDDEN) is None:obj[blockedit.HIDDEN]=''
+                        obj.hide_set(True)
             self.selected_hit=None;self.hover_lines=[];self.selected_lines=[];self.hover_fill=[];self.clear_selection()
             blockgrid.touch();self.visibility(context);self.rebuild_dim(context);self.selection_visuals(context);self.status()
             bpy.ops.ed.undo_push(message='Hide/Reveal Brushes')

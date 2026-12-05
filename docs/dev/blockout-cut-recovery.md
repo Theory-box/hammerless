@@ -18,7 +18,8 @@ Two separate conditions were verified in frozen copies of John's saved scene.
 
 `csg.subtract_stable` leaves healthy subtraction on the existing native path.
 Only a result with a below-one-unit AABB extent attempts three axis-first plane
-orders. Canonicalization retains the original winning material tags. Candidate
+orders, followed by axis-last orders for directions with thin fragments (six
+orders maximum). Canonicalization retains the original winning material tags. Candidate
 partitions must improve the thin-piece count without increasing thin-piece
 volume, conserve volume, remain inside the target, and have disjoint interiors
 outside the cutter within kernel tolerance. Certification has a 128-query budget
@@ -63,3 +64,37 @@ would risk losing edits or changing cutter behavior. Route legacy Clip/Hollow/
 Merge through source-aware transactional writes first; Carve/Intersect need
 separate operand/deletion handling. Texture changes require mapping face
 appearance to sources, not merely restamping the generated result.
+
+## V2 follow-up: visible whole objects carrying hidden markers
+
+The unmodified V2 save reproduced the Apply refusal. Brush.003 was visible but
+carried `hl_hidden_brush=''`. That marker intentionally represents whole-object
+Hide/Isolate; it is not an invalid empty value. Native/Outliner Reveal can leave
+it behind. The exact user action sequence is unverified, but this saved state
+was enough to reproduce the refusal before the fix. The prior fixture had no
+marker, explaining why the first recovery test missed it.
+
+The selection guard now permits a visible whole object with that marker only
+when it has no hidden-fragment ownership key. Workspace visibility reconciles
+these revealed whole objects before temporarily hiding cutters by mode.
+Intentionally hidden whole objects and detached fragments stay excluded.
+Reveal may expose a protected whole object without rebuilding its mesh; merging
+a protected detached fragment remains refused. Object Hide/Isolate preserves
+existing fragment markers instead of replacing their owner names with ''.
+
+V2 also exposed an angled-floor partition needing both lateral directions cut
+before the thin floor cap. The extra axis-last candidates repair that case with
+the same geometry certification and total query budget. The cache revision is
+`stable-csg-2`, so existing valid cached results update automatically.
+
+Verified on the untouched V2 snapshot: ordinary workspace entry/menu Apply/
+undo/redo/exit succeeds; Brush.003's visible fingerprint remains exact and only
+its four unshared local cutters are removed. All 242 exported brushes pass
+geometry validation. Focused regressions cover native Reveal, protected whole
+Reveal, cutter mode toggles, and continued hidden-fragment protection.
+
+Grid snapping follows a selected face's plane and local origin, rather than
+forcing all faces to the same world coordinates. This file contains floor tops
+at Z=16.010742 and cutter bottoms at Z=16. The original operation introducing the
+offset is not established. Automatic repartition preserves those actual planes;
+it does not round the user's geometry or silently remove genuinely thin features.

@@ -389,7 +389,7 @@ def _plan(obj, upm, every):
     data = src if src is not None else obj.data
     source_stamp = fingerprint(SimpleNamespace(data=data, material_slots=[
         SimpleNamespace(material=material, link='DATA') for material in data.materials]))
-    inputs = hashlib.sha256(repr(('stable-csg-1', upm, tuple(v for row in obj.matrix_world for v in row),
+    inputs = hashlib.sha256(repr(('stable-csg-2', upm, tuple(v for row in obj.matrix_world for v in row),
                                  source_stamp, obj.active_material.name_full if obj.active_material else None,
                                  mine)).encode()).hexdigest()
     if src is not None and obj.get(INPUTS) == inputs:

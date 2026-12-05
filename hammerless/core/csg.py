@@ -164,12 +164,13 @@ def subtract_stable(target, cutter, minimum_extent=1.0) -> list[Piece]:
     """Subtract with a bounded retry for thin *generated partitions*.
 
     A nearly flush cutter can peel a thin sheet off a thick floor before its
-    side planes cut that sheet into tiny brushes. Trying the three axis-first
-    plane orders can instead leave those regions attached to their supporting
-    volume. Source/cutter planes and their appearance tags are never adjusted.
+    side planes cut that sheet into tiny brushes. Axis-first plane orders, then
+    postponing planes in the thin directions, can leave those regions attached
+    to their supporting volume. Source/cutter planes and appearance tags are
+    never adjusted.
 
     The ordinary healthy path is one subtract call. Only a thin result tries
-    up to three alternatives, with at most 128 pairwise certification queries.
+    up to six alternatives, with at most 128 pairwise certification queries.
     Genuine thin features stay present, and an unverified alternative is never
     used. Callers may still need to report an irreducible thin brush.
     """
@@ -190,8 +191,14 @@ def subtract_stable(target, cutter, minimum_extent=1.0) -> list[Piece]:
     best = original
     budget = [128]
     seen = []
-    for axis in range(3):
-        order = sorted(cut.sides, key=lambda side: -abs(side[0][axis]))
+    thin_axes = {axis for piece in original for axis, (lo, hi) in enumerate(zip(*_bounds(piece)))
+                 if hi-lo < minimum_extent}
+    # One-axis-first may still peel the floor cap before the other lateral
+    # direction. Leave that cap last when the surviving thin pieces need both
+    # X and Y cuts first (e.g. a door grazing an angled floor).
+    priorities = [(axis, -1) for axis in range(3)] + [(axis, 1) for axis in sorted(thin_axes)]
+    for axis, direction in priorities:
+        order = sorted(cut.sides, key=lambda side: direction*abs(side[0][axis]))
         if order == cut.sides or order in seen:
             continue
         seen.append(order)

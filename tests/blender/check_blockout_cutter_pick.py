@@ -39,7 +39,10 @@ try:
     near.hide_set(True)
     assert pick()[4]==far,'Hidden object must not pick'
     near.hide_set(False);near['hl_hidden_brush']=''
-    assert pick()[4]==far,'Hidden whole-brush marker must not pick even if manually visible'
+    assert pick()[4]==near,'Native Reveal of a whole cutter must make it editable again'
+    near['hl_hidden_owner']=wall
+    assert pick()[4]==far,'Detached hidden fragment must remain protected even if manually visible'
+    del near['hl_hidden_owner']
     del near['hl_hidden_brush']
     for polygon in near.data.polygons:
         if polygon.normal.z>.9:polygon.hide=True

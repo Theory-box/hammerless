@@ -296,7 +296,7 @@ def _cast_cutters(context, dg, origin, direction, accept):
     best = (False, None, None, -1, None, None)
     distance = float('inf')
     for obj in context.view_layer.objects:
-        if not is_cutter(obj) or obj.get('hl_hidden_brush') is not None or not blocksession._visible(obj, context):
+        if not is_cutter(obj) or not blocksession.target_valid(obj, context):
             continue
         if accept is not None and not accept(obj):
             continue

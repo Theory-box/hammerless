@@ -52,6 +52,27 @@ class TestStableSubtract(unittest.TestCase):
         self.assertAlmostEqual(width(stable[0]), .5)
         self.assertAlmostEqual(stable[0].volume(), .5*64*64)
 
+    def test_angled_floor_requires_both_lateral_cuts_before_thin_cap(self):
+        # Updated user scene: an angled floor grazed by another window. Picking
+        # one preferred axis still peels Z before the other lateral direction.
+        floor = [((-0.9237421135716325, 0.383015022700433, 0), -959.4301015691317, 7),
+                 ((0, 0, -1), -8.0107421875, 9), ((0, -1, 0), 0, 1),
+                 ((1, 0, 0), 1296, 2), ((0, 0, 1), 16.0107421875, 3)]
+        box = csg.box((1288, 384, 16), (1312, 576, 128.0107421875), 100)
+        door = [box[i] for i in (0, 5, 1, 3, 4, 2)]
+        axis_first = [csg.subtract(floor, sorted(door, key=lambda s: -abs(s[0][axis])))
+                      for axis in range(3)]
+        self.assertEqual(min(sum(width(p) < 1 for p in ps) for ps in axis_first), 1)
+        stable = csg.subtract_stable(floor, door)
+        self.assertEqual(len(stable), 4)
+        self.assertFalse(any(width(p) < 1 for p in stable))
+        self.assertAlmostEqual(sum(p.volume() for p in stable),
+                               sum(p.volume() for p in axis_first[0]), delta=.001)
+        for i, piece in enumerate(stable):
+            self.assertIsNone(csg.intersect(piece.sides, door))
+            for other in stable[:i]:
+                self.assertIsNone(csg.intersect(piece.sides, other.sides))
+
     def test_near_duplicate_cutter_plane_keeps_its_original_appearance_tag(self):
         floor, door = floor_and_door()
         index = next(i for i, side in enumerate(door) if side[0] == (0.0, 1.0, 0.0))
@@ -79,7 +100,7 @@ class TestStableSubtract(unittest.TestCase):
         volume = sum(p.volume() for p in ordinary)
         wrong = csg.intersect(csg.box((900, -816, 8), (908, -336, 8+volume/(8*480))),
                               csg.box((900, -816, 8), (908, -336, 8+volume/(8*480))))
-        calls = [False, False, False, True]
+        calls = [False]*6+[True]
         with patch.object(csg, 'subtract', side_effect=lambda *_: ordinary if calls.pop() else [wrong]):
             self.assertEqual(csg.subtract_stable(floor, door), ordinary)
 
@@ -92,7 +113,7 @@ class TestStableSubtract(unittest.TestCase):
         # but leaves a gap elsewhere: reject it despite having no thin pieces.
         sides = csg.box((792, -816, z), (800, -816+volume/(2*8*(16-z)), 16))
         wrong = csg.intersect(sides, sides)
-        calls = [False, False, False, True]
+        calls = [False]*6+[True]
         with patch.object(csg, 'subtract', side_effect=lambda *_: ordinary if calls.pop() else [wrong, wrong]):
             self.assertEqual(csg.subtract_stable(floor, door), ordinary)
 
