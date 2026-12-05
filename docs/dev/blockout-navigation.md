@@ -21,3 +21,30 @@ and 4.5. It invokes real native navigation, moves the view, confirms/cancels bot
 modes, checks selection and camera results, inspects custom highlight draw calls,
 calls the independent grid handler, and verifies Edit/Draw number-key behavior.
 This verifies default keymaps; customized user navigation keymaps remain native.
+
+## Player eye height
+
+Workspace Walk uses the Blockout player-reference height minus 9 Hammer units,
+clamped to at least 1 unit. The default 71-unit reference therefore gives a
+62-unit preview eye height. Treat 62 as a game-height assumption (90% subjective
+confidence): game-specific indexed references support it, but no live game
+measurement or accessible canonical Valve definition was obtained in this pass.
+
+The value is divided by Hammerless units-per-meter, then multiplied by Blender's
+scene scale only when its unit system is enabled. Blender's
+[4.4.3 Walk source](https://github.com/blender/blender/blob/v4.4.3/source/blender/editors/space_view3d/view3d_navigate_walk.cc)
+was read to verify both the inverse scene-scale factor and the one-time copy of
+the view-height preference into native modal state. A `finally` block restores
+the original preference immediately after invocation, even on refusal/error;
+active Walk retains its copied height. No preferences file is saved.
+
+Gravity, movement speed and Fly preferences are unchanged. Height determines
+floor clearance in gravity mode and the offset for native teleport; it does not
+force a free-navigation camera onto the floor.
+
+`check_blockout_walk_height_ui.py` passed in Blender 4.4.3 and 4.5: actual native
+floor clearance under None/Metric/Imperial units, differing Hammerless scales and
+custom player height, preference restoration during/after navigation, confirm,
+cancel, injected refusal/error, and untouched Fly. The prior navigation UI
+regression passed again in 4.4.3. Independent review confirmed copy/scaling and
+restoration behavior; exact in-game eye height remains unmeasured.

@@ -101,6 +101,31 @@ def navigation_active(context):
     return bool(kind and context.window and any(op.bl_idname==kind for op in context.window.modal_operators))
 
 
+def invoke_player_walk(context):
+    """Give native Walk a map-scaled eye height without changing user defaults."""
+    from .drawbrush import sizes
+    scene=context.scene
+    # Preview eye point: 9 units below the reference hull (default 71 -> 62).
+    eye_height=max(1.0,sizes(scene).player_height-9.0)/scene.hammerless.units_per_meter
+    units=scene.unit_settings
+    # Blender internally multiplies Walk distances by 1 / scale_length when
+    # scene units are enabled. Our geometry already uses Hammerless' scale.
+    height=eye_height*(units.scale_length if units.system!='NONE' else 1.0)
+    prefs=context.preferences.inputs.walk_navigation
+    limit=prefs.bl_rna.properties['view_height']
+    if not limit.hard_min<=height<=limit.hard_max:
+        raise RuntimeError('Player eye height is outside Blender Walk limits at this scene scale')
+    previous=prefs.view_height
+    try:
+        prefs.view_height=height
+        return bpy.ops.view3d.walk('INVOKE_DEFAULT')
+    finally:
+        # Walk copies this setting into its own modal state during invoke.
+        # Restore immediately, including refusal/error: no exit timer or
+        # persistent global preference override is needed.
+        prefs.view_height=previous
+
+
 def piece_fill(piece, upm):
     return [tuple(Vector(v)/upm) for face in piece.faces for i in range(1,len(face)-1)
             for v in (face[0],face[i],face[i+1])]
@@ -895,9 +920,9 @@ class HL_OT_shape_workspace(bpy.types.Operator):
             # Blender's nested modal owns navigation and its confirm/cancel
             # events. Keep this workspace alive underneath it, with no custom
             # movement, keymap, view restoration or selection changes.
-            navigate=bpy.ops.view3d.walk if action=='WALK' else bpy.ops.view3d.fly
             try:
-                if 'RUNNING_MODAL' in navigate('INVOKE_DEFAULT'):
+                result=invoke_player_walk(context) if action=='WALK' else bpy.ops.view3d.fly('INVOKE_DEFAULT')
+                if 'RUNNING_MODAL' in result:
                     self.navigation='VIEW3D_OT_walk' if action=='WALK' else 'VIEW3D_OT_fly'
             except RuntimeError as ex:self.report({'WARNING'},str(ex))
             self.area.tag_redraw()
