@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Shape Workspace's panel button supports Blender's right-click Assign Shortcut. Existing Quick Favorites and custom bindings keep working; no default hotkey is imposed.
+
 ## 0.20.44 (test release, 2026-12-05)
 
 - **Edit multiple objects together.** Select several shapes and press Tab. Editing, box selection, and scoped cutter visibility follow the group. Drawing onto a selected object's surface assigns the new brush to that object; drawing in empty space uses the active owner.

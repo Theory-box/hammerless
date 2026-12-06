@@ -5,6 +5,10 @@ Shape Workspace is the primary Blockout workflow. The existing Brush Tools panel
 remains available. The contextual Blockout panel and bottom-left viewport hints
 show the tools available in the current mode.
 
+Right-click the Shape Workspace button and choose **Assign Shortcut** to set a
+personal launcher key. Blender stores the binding in its 3D View keymap. No
+default key is reserved. Existing Quick Favorites entries continue to work.
+
 ## Selection and editing scope
 
 The workspace starts in Object selection mode. Click to select; Shift-click adds

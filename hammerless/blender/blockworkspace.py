@@ -1225,4 +1225,30 @@ class HL_OT_shape_workspace(bpy.types.Operator):
         # Keep Blender's native Edit Mode and object operations out of this modal scope.
         return {'RUNNING_MODAL'}
 
-CLASSES = (HL_OT_shape_action, HL_MT_shape_context, HL_OT_shape_workspace)
+class VIEW3D_OT_hammerless_shape_workspace(bpy.types.Operator):
+    """Button adapter: Blender recognizes view3d operators for Assign Shortcut.
+
+    Keep the original modal operator as the single workspace implementation and
+    preserve existing Quick Favorites, scripts and user keymaps that call it.
+    """
+    bl_idname = 'view3d.hammerless_shape_workspace'
+    bl_label = 'Shape Workspace'
+    bl_description = HL_OT_shape_workspace.bl_description
+    bl_options = {'INTERNAL'}  # The original command already appears in F3 search.
+
+    @classmethod
+    def poll(cls, context):
+        return HL_OT_shape_workspace.poll(context)
+
+    def execute(self, context):
+        region = next((r for r in context.area.regions if r.type == 'WINDOW'), None)
+        if region is None:
+            return {'CANCELLED'}
+        with context.temp_override(region=region):
+            result = bpy.ops.hammerless.shape_workspace('INVOKE_DEFAULT')
+        # The child owns its modal handler. This launcher must not remain modal.
+        return {'FINISHED'} if 'RUNNING_MODAL' in result else {'CANCELLED'}
+
+
+CLASSES = (HL_OT_shape_action, HL_MT_shape_context, HL_OT_shape_workspace,
+           VIEW3D_OT_hammerless_shape_workspace)

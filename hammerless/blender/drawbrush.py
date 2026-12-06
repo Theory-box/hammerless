@@ -1995,7 +1995,7 @@ class HL_PT_blockout(bpy.types.Panel):
         s = context.scene.hl_blockout
         entry=layout.row()
         entry.enabled=blockworkspace.active is None
-        entry.operator("hammerless.shape_workspace", icon="RESTRICT_SELECT_OFF")
+        entry.operator("view3d.hammerless_shape_workspace", icon="RESTRICT_SELECT_OFF")
         workspace = blockworkspace.active
         local = workspace is not None and workspace.area == context.area
         op = _draw['op'] if local else None
