@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.20.45 (test release, 2026-12-05)
+
 - Shape Workspace's panel button supports Blender's right-click Assign Shortcut. Existing Quick Favorites and custom bindings keep working; no default hotkey is imposed.
 
 ## 0.20.44 (test release, 2026-12-05)
